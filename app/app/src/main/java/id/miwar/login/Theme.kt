@@ -10,39 +10,72 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-// Orange brand Xiaomi dipakai pada container; warna primary light digelapkan
-// agar teks putih di atasnya tetap lolos kontras WCAG AA (>= 4.5:1).
-private val OrangeContainer = Color(0xFFFFE0CC)
-private val Ink = Color(0xFF1F1F1F)
+// Palet hangat bernuansa brand Xiaomi. Primary light digelapkan agar teks putih
+// di atasnya tetap lolos kontras WCAG AA (>= 4.5:1).
+private val OrangeContainer = Color(0xFFFFE2CC)
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFFC45000),
+    primary = Color(0xFFB54800),
     onPrimary = Color.White,
     primaryContainer = OrangeContainer,
-    onPrimaryContainer = Ink,
-    secondary = Color(0xFF6D4C41),
-    tertiary = Color(0xFF2E7D32),
-    tertiaryContainer = Color(0xFFD7F0D8),
-    background = Color(0xFFF8F8F8),
+    onPrimaryContainer = Color(0xFF3B1400),
+    secondary = Color(0xFF72564A),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF6DED3),
+    onSecondaryContainer = Color(0xFF2B1912),
+    tertiary = Color(0xFF2E6F35),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFD3EFD3),
+    onTertiaryContainer = Color(0xFF08390F),
+    error = Color(0xFFB3261E),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFFAF7F5),
+    onBackground = Color(0xFF201A17),
     surface = Color.White,
-    onSurface = Ink,
-    surfaceVariant = Color(0xFFF1F1F1),
-    onSurfaceVariant = Color(0xFF5F6368),
+    onSurface = Color(0xFF201A17),
+    surfaceVariant = Color(0xFFF2ECE8),
+    onSurfaceVariant = Color(0xFF625A55),
+    outline = Color(0xFF8B817B),
+    outlineVariant = Color(0xFFDDD5D0),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFCF9F7),
+    surfaceContainer = Color(0xFFF6F2F0),
+    surfaceContainerHigh = Color(0xFFF0ECE9),
+    surfaceContainerHighest = Color(0xFFEAE5E2),
 )
 
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFFFB68A),
-    onPrimary = Color(0xFF4A2000),
-    primaryContainer = Color(0xFF6B2E00),
-    onPrimaryContainer = OrangeContainer,
-    secondary = Color(0xFFD7B8AD),
-    tertiary = Color(0xFF8BD48F),
-    tertiaryContainer = Color(0xFF1B4D1F),
-    background = Color(0xFF121212),
-    surface = Color(0xFF1C1C1C),
-    onSurface = Color(0xFFEDEDED),
-    surfaceVariant = Color(0xFF2A2A2A),
-    onSurfaceVariant = Color(0xFFB9BEC4),
+    onPrimary = Color(0xFF5C2000),
+    primaryContainer = Color(0xFF7D3100),
+    onPrimaryContainer = Color(0xFFFFDBC6),
+    secondary = Color(0xFFE1C0B4),
+    onSecondary = Color(0xFF412A21),
+    secondaryContainer = Color(0xFF5A4137),
+    onSecondaryContainer = Color(0xFFFFDCD0),
+    tertiary = Color(0xFF9DD59D),
+    onTertiary = Color(0xFF00390E),
+    tertiaryContainer = Color(0xFF1C521F),
+    onTertiaryContainer = Color(0xFFD3EFD3),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF141210),
+    onBackground = Color(0xFFEDE0DA),
+    surface = Color(0xFF1C1917),
+    onSurface = Color(0xFFEDE0DA),
+    surfaceVariant = Color(0xFF2E2926),
+    onSurfaceVariant = Color(0xFFD2C3BC),
+    outline = Color(0xFF9C8E87),
+    outlineVariant = Color(0xFF4C4541),
+    surfaceContainerLowest = Color(0xFF0F0D0C),
+    surfaceContainerLow = Color(0xFF191614),
+    surfaceContainer = Color(0xFF1D1A18),
+    surfaceContainerHigh = Color(0xFF272320),
+    surfaceContainerHighest = Color(0xFF322D2A),
 )
 
 @Composable
@@ -50,11 +83,11 @@ fun MiwarTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
         shapes = Shapes(
-            extraSmall = RoundedCornerShape(6.dp),
-            small = RoundedCornerShape(8.dp),
-            medium = RoundedCornerShape(12.dp),
-            large = RoundedCornerShape(16.dp),
-            extraLarge = RoundedCornerShape(24.dp),
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(12.dp),
+            medium = RoundedCornerShape(16.dp),
+            large = RoundedCornerShape(20.dp),
+            extraLarge = RoundedCornerShape(28.dp),
         ),
         content = content,
     )

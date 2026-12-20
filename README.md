@@ -1,27 +1,55 @@
-<div align="center">
+# Miunlock War
 
-<a href="https://github.com/MiForge/MiCommunityTool/releases/latest">
-  <img src="https://img.shields.io/badge/MiCommunityTool-%23FF6900?style=flat&logo=xiaomi&logoColor=white" alt="MiCommunityTool" width="200"/>
-</a>
+Aplikasi Android + backend Rust untuk mengikuti "war" permohonan unlock bootloader Xiaomi di Mi Community: login akun Mi di perangkat, kirim sesi ke server, lalu jadwalkan permohonan tepat saat kuota harian reset (00:00 GMT+8 / 23:00 WIB).
 
-</div>
+Repo ini adalah rewrite aktif dari [MiCommunityTool](https://github.com/MiForge/MiCommunityTool) (upstream); paket Python lama disimpan sebagai referensi.
 
----
+## Komponen
 
-- [Apply](./miapply/README.md) A cli that automatically submits the Xiaomi bootloader unlock permission request
-- [Library](./micommunity/README.md) A Python library for interacting with Mi Community APIs.
+- **`app/`** - APK Android "Miunlock War" (Kotlin + Jetpack Compose Material 3):
+  login akun Mi (captcha + verifikasi 2FA), login akun klien, kirim sesi + service token ke server, dashboard credit, dan penjadwalan war.
+- **`backend/`** - server Rust (workspace di `backend/`):
+  - `miunlock-war` - binary bot Telegram admin, API klien, war engine (scheduler + runner timing NTP/RTT), pembayaran Midtrans.
+  - `miunlock-war-core` - domain murni: status war, credit, offset adaptif, aritmetika waktu GMT+8.
+  - `micommunity` - client/parser API Mi Community.
+  - `migate` - auth Xiaomi dan penyimpanan sesi terenkripsi.
+- **`scripts/`** - `release-local.sh` untuk build dan menerbitkan APK release ke GitHub Releases.
+- **`miapply/`**, **`micommunity/`** - paket Python lama, dipertahankan sebagai referensi:
+  [CLI](./miapply/README.md) · [library](./micommunity/README.md).
 
-## Struktur repo
+## Build & jalankan
 
-- `app/` - aplikasi Android "Miunlock War" (Kotlin + Jetpack Compose Material 3)
-- `backend/` - server Rust (bot Telegram admin, API klien, war engine) dan artefak deploy di `backend/deploy/`
-- `miapply/`, `micommunity/` - paket Python lama, disimpan sebagai referensi
+### Backend
 
----
+Butuh Rust 1.85+ (edition 2024). Dari root repo:
 
+```bash
+just check            # fmt + clippy -D warnings + test workspace
+cargo run --manifest-path backend/Cargo.toml -p miunlock-war --
+```
 
-<div align="center">
+Variabel lingkungan wajib: `TELOXIDE_TOKEN`, `MIUNLOCK_WAR_SESSION_KEY` (base64 32 byte), dan `MIUNLOCK_WAR_CONFIG` (opsional, default dari `backend/crates/miunlock-war/src/config.rs`).
 
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+Panduan deploy ada di [`backend/deploy/README.md`](backend/deploy/README.md) (VPS + systemd + Caddy),
+development Termux di [`backend/deploy/termux/README.md`](backend/deploy/termux/README.md).
 
-</div>
+### APK
+
+```bash
+ANDROID_HOME=$HOME/android-sdk app/gradlew -p app :app:assembleDebug
+```
+
+Untuk release bertanda tangan yang langsung diterbitkan ke GitHub:
+
+```bash
+bash scripts/release-local.sh          # assembleRelease + GitHub Release
+bash scripts/release-local.sh --full   # + testDebugUnitTest + lintDebug
+```
+
+Script membaca keystore dan password dari `~/.miunlock-war-secrets`
+(`release.p12` + `signing.env`), membuat tag `android/vX.Y.Z`, dan menyimpan APK + SHA-256
+di GitHub Releases. Workflow CI Android ada di [`.github/workflows/android.yml`](.github/workflows/android.yml).
+
+## Lisensi
+
+MIT - lihat [LICENSE](./LICENSE).

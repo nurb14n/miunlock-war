@@ -28,6 +28,7 @@ data class ClientAccount(
 data class LoginUiState(
     val username: String = "",
     val password: String = "",
+    val restored: Boolean = false,
     val authToken: String = "",
     val email: String = "",
     val authEmail: String = "",
@@ -35,6 +36,7 @@ data class LoginUiState(
     val registerMode: Boolean = false,
     val credits: Long = 0,
     val accounts: List<ClientAccount> = emptyList(),
+    val dashboardLoaded: Boolean = false,
     val dashboardLoading: Boolean = false,
     val loading: Boolean = false,
     val status: String? = null,
@@ -50,6 +52,8 @@ data class LoginUiState(
     val addressType: String? = null,
     val codeSent: Boolean = false,
     val remaining: Int? = null,
+    val sendingCode: Boolean = false,
+    val codeGeneration: Int = 0,
 )
 
 /** State machine login Mi + pengiriman sesi ke bot. */
@@ -67,6 +71,7 @@ class LoginController(private val scope: CoroutineScope) {
             SessionPrefs.saveSessions(context, sessions)
         }
         state = state.copy(
+            restored = true,
             authToken = SessionPrefs.authToken(context),
             email = SessionPrefs.clientEmail(context),
             sessions = sessions,
@@ -79,10 +84,10 @@ class LoginController(private val scope: CoroutineScope) {
     /** Muat saldo credit dan daftar akun dari server. */
     fun refreshDashboard() {
         val current = state
-        if (current.authToken.isBlank()) {
+        if (current.authToken.isBlank() || current.dashboardLoading) {
             return
         }
-        state = current.copy(dashboardLoading = true)
+        state = current.copy(dashboardLoading = true, error = null)
         scope.launch {
             val response = authorizedCall(current.authToken, "/v1/me", null)
             val result = try {
@@ -113,11 +118,13 @@ class LoginController(private val scope: CoroutineScope) {
                 }
                 state = state.copy(
                     dashboardLoading = false,
+                    dashboardLoaded = true,
                     credits = result.optLong("credits"),
                     email = result.optString("email").ifEmpty { state.email },
                     accounts = accounts,
                     maxAccounts = result.optInt("max_accounts", 0)
                         .takeIf { it > 0 } ?: state.maxAccounts,
+                    error = null,
                 )
             } else {
                 state = state.copy(
@@ -136,7 +143,10 @@ class LoginController(private val scope: CoroutineScope) {
             return
         }
         if (current.credits <= 0) {
-            state = current.copy(error = "Saldo credit habis. Hubungi admin untuk menambah credit.")
+            state = current.copy(
+                error = "Saldo credit habis. Hubungi admin untuk menambah credit.",
+                status = null,
+            )
             return
         }
         state = current.copy(
@@ -177,7 +187,7 @@ class LoginController(private val scope: CoroutineScope) {
                 } else {
                     builder.post(body.toRequestBody("application/json".toMediaType())).build()
                 }
-                http.newCall(request).execute().use { it.body?.string().orEmpty() }
+                http.newCall(request).execute().use { it.body.string() }
             } catch (_: Exception) {
                 // Jaringan gagal: pemanggil menampilkan pesan "tidak ada respons".
                 ""
@@ -218,7 +228,11 @@ class LoginController(private val scope: CoroutineScope) {
     fun renameAccount(label: String, newLabel: String) {
         val name = newLabel.trim()
         if (name.isEmpty()) {
-            state = state.copy(error = "Nama akun tidak boleh kosong.")
+            state = state.copy(error = "Nama akun tidak boleh kosong.", status = null)
+            return
+        }
+        if (name.length > MAX_ACCOUNT_NAME) {
+            state = state.copy(error = "Nama akun maksimal $MAX_ACCOUNT_NAME karakter.", status = null)
             return
         }
         submitAccountAction(
@@ -253,18 +267,18 @@ class LoginController(private val scope: CoroutineScope) {
         val current = state
         val email = current.authEmail.trim()
         if (!email.contains('@')) {
-            state = current.copy(error = "Masukkan email yang valid.")
+            state = current.copy(error = "Masukkan email yang valid.", status = null)
             return
         }
         if (current.authPassword.length < 8) {
-            state = current.copy(error = "Password minimal 8 karakter.")
+            state = current.copy(error = "Password minimal 8 karakter.", status = null)
             return
         }
 
         state = current.copy(
             loading = true,
             error = null,
-            status = if (current.registerMode) "Mendaftar akun..." else "Login akun...",
+            status = if (current.registerMode) "Mendaftarkan akun..." else "Masuk ke akun...",
         )
         scope.launch {
             val endpoint = if (current.registerMode) "/v1/auth/register" else "/v1/auth/login"
@@ -278,7 +292,7 @@ class LoginController(private val scope: CoroutineScope) {
                         .url("$SERVER_URL$endpoint")
                         .post(body.toRequestBody("application/json".toMediaType()))
                         .build()
-                    http.newCall(request).execute().use { it.body?.string().orEmpty() }
+                    http.newCall(request).execute().use { it.body.string() }
                 } catch (_: Exception) {
                     ""
                 }
@@ -297,9 +311,10 @@ class LoginController(private val scope: CoroutineScope) {
                     authToken = token,
                     email = email,
                     authPassword = "",
-                    status = "Login berhasil.",
+                    status = "Berhasil masuk.",
                     error = null,
                 )
+                refreshDashboard()
             } else {
                 state = state.copy(
                     loading = false,
@@ -316,7 +331,7 @@ class LoginController(private val scope: CoroutineScope) {
         SessionPrefs.clear(context)
         SessionPrefs.clearAuth(context)
         auth.reset()
-        state = LoginUiState()
+        state = LoginUiState(restored = true)
     }
 
     fun updateUsername(value: String) {
@@ -330,10 +345,10 @@ class LoginController(private val scope: CoroutineScope) {
     fun login(context: Context) {
         val current = state
         if (current.username.isBlank() || current.password.isBlank()) {
-            state = current.copy(error = "Isi akun dan password Mi.")
+            state = current.copy(error = "Isi akun dan password Mi.", status = null)
             return
         }
-        state = current.copy(loading = true, error = null, status = "Login ke akun Mi...")
+        state = current.copy(loading = true, error = null, status = "Masuk ke akun Mi...")
         scope.launch {
             val event = auth.login(current.username.trim(), current.password)
             state = state.copy(loading = false, password = "")
@@ -344,7 +359,8 @@ class LoginController(private val scope: CoroutineScope) {
     fun submitCaptcha(context: Context, code: String) {
         val purpose = state.captchaPurpose ?: return
         if (code.isBlank()) return
-        state = state.copy(captcha = null, loading = true, error = null)
+        // Gambar tetap tampil sampai hasil datang; kode baru menggantinya bila salah.
+        state = state.copy(loading = true, error = null, captchaError = false)
         scope.launch {
             val event = if (purpose == CaptchaPurpose.LOGIN) {
                 auth.submitLoginCaptcha(code)
@@ -352,16 +368,25 @@ class LoginController(private val scope: CoroutineScope) {
                 auth.submitSendCaptcha(code)
             }
             state = state.copy(loading = false)
+            if (event !is AuthEvent.Captcha) {
+                state = state.copy(captcha = null, captchaError = false, captchaPurpose = null)
+            }
             handle(context, event)
         }
     }
 
     fun chooseVerify(context: Context, option: Int) {
         val addressType = if (option == 4) "PH" else "EM"
-        state = state.copy(verifyOptions = null, loading = true, addressType = addressType)
+        // Dialog tetap terbuka sampai kode benar-benar terkirim; error tampil inline.
+        state = state.copy(
+            loading = true,
+            sendingCode = true,
+            addressType = addressType,
+            error = null,
+        )
         scope.launch {
             val event = auth.sendCode(addressType)
-            state = state.copy(loading = false)
+            state = state.copy(loading = false, sendingCode = false)
             handle(context, event)
         }
     }
@@ -369,7 +394,7 @@ class LoginController(private val scope: CoroutineScope) {
     fun submitVerifyCode(context: Context, code: String) {
         val addressType = state.addressType ?: return
         if (code.isBlank()) return
-        state = state.copy(loading = true, codeSent = false, error = null)
+        state = state.copy(loading = true, sendingCode = false, error = null)
         scope.launch {
             val event = auth.verifyCode(addressType, code)
             state = state.copy(loading = false)
@@ -379,31 +404,44 @@ class LoginController(private val scope: CoroutineScope) {
 
     fun resendCode(context: Context) {
         val addressType = state.addressType ?: return
-        state = state.copy(codeSent = false, loading = true, error = null)
+        state = state.copy(loading = true, sendingCode = true, error = null)
         scope.launch {
             val event = auth.sendCode(addressType)
-            state = state.copy(loading = false)
+            state = state.copy(loading = false, sendingCode = false)
             handle(context, event)
         }
     }
 
     fun dismissCaptcha() {
-        state = state.copy(captcha = null, captchaPurpose = null)
+        state = state.copy(
+            captcha = null,
+            captchaError = false,
+            captchaPurpose = null,
+            error = null,
+        )
     }
 
     fun dismissVerify() {
-        state = state.copy(verifyOptions = null)
+        state = state.copy(verifyOptions = null, error = null)
     }
 
     fun dismissCode() {
-        state = state.copy(codeSent = false)
+        state = state.copy(
+            codeSent = false,
+            error = null,
+            remaining = null,
+            addressType = null,
+        )
     }
 
     /** Buka form login untuk menambah akun Mi tanpa mengeluarkan sesi yang ada. */
     fun addAccount() {
         val current = state
         if (current.sessions.size >= current.maxAccounts) {
-            state = current.copy(error = "Batas ${current.maxAccounts} akun Mi tercapai.")
+            state = current.copy(
+                error = "Batas ${current.maxAccounts} akun Mi tercapai.",
+                status = null,
+            )
             return
         }
         auth.reset()
@@ -435,7 +473,7 @@ class LoginController(private val scope: CoroutineScope) {
     fun send(context: Context, userId: String) {
         val current = state
         if (current.authToken.isBlank()) {
-            state = current.copy(error = "Login akun klien dulu.")
+            state = current.copy(error = "Masuk akun klien dulu.", status = null)
             return
         }
         val stored = current.sessions.firstOrNull { it.userId == userId } ?: return
@@ -521,6 +559,14 @@ class LoginController(private val scope: CoroutineScope) {
                     password = "",
                     status = "Akun Mi terhubung.",
                     error = null,
+                    captcha = null,
+                    captchaError = false,
+                    captchaPurpose = null,
+                    codeSent = false,
+                    verifyOptions = null,
+                    remaining = null,
+                    addressType = null,
+                    sendingCode = false,
                 )
             }
             is AuthEvent.Captcha -> state = state.copy(
@@ -528,18 +574,33 @@ class LoginController(private val scope: CoroutineScope) {
                 captchaError = event.error,
                 captchaPurpose = event.purpose,
                 status = null,
+                error = null,
             )
             is AuthEvent.Verify -> state = state.copy(
                 verifyOptions = event.options,
+                codeSent = false,
+                remaining = null,
+                addressType = null,
+                captcha = null,
+                captchaError = false,
+                captchaPurpose = null,
                 status = null,
+                error = null,
             )
             is AuthEvent.CodeSent -> state = state.copy(
+                verifyOptions = null,
                 codeSent = true,
                 addressType = event.addressType,
                 remaining = event.remaining,
+                codeGeneration = state.codeGeneration + 1,
+                sendingCode = false,
+                captcha = null,
+                captchaError = false,
+                captchaPurpose = null,
                 status = null,
+                error = null,
             )
-            is AuthEvent.WrongCode -> state = state.copy(error = event.message)
+            is AuthEvent.WrongCode -> state = state.copy(error = event.message, status = null)
             is AuthEvent.Error -> state = state.copy(error = event.message, status = null)
         }
     }
@@ -549,5 +610,6 @@ class LoginController(private val scope: CoroutineScope) {
 
     companion object {
         private const val SERVER_URL = "https://mi.mockara.my.id"
+        private const val MAX_ACCOUNT_NAME = 32
     }
 }

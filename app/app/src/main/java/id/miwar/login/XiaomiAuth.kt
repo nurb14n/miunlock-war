@@ -274,7 +274,7 @@ class XiaomiAuth {
             return AuthEvent.Captcha(fetchCaptcha(), false, CaptchaPurpose.LOGIN)
         }
         if (code == CODE_BAD_CREDENTIALS) {
-            return AuthEvent.Error("Username atau password Mi salah.")
+            return AuthEvent.Error("Akun atau password Mi salah.")
         }
 
         val notification = json.optString("notificationUrl")
@@ -327,7 +327,7 @@ class XiaomiAuth {
         val path = captchaUrl ?: throw IllegalStateException("captchaUrl kosong")
         val url = if (path.startsWith("http")) path else BASE_URL + path
         val response = get(url)
-        return withContext(Dispatchers.IO) { response.body?.bytes() ?: ByteArray(0) }
+        return withContext(Dispatchers.IO) { response.use { it.body.bytes() } }
     }
 
     private fun ticketUrl(addressType: String): String =
@@ -360,7 +360,7 @@ class XiaomiAuth {
     }
 
     private fun bodyText(response: Response): String =
-        response.use { it.body?.string().orEmpty() }
+        response.use { it.body.string() }
 
     private fun parse(text: String): JSONObject =
         JSONObject(text.removePrefix(PREFIX))

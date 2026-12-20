@@ -1,6 +1,7 @@
 /backend/target
 /target
 /dist
+/dist-release
 /data
 /backend/data
 *.env
