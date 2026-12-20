@@ -7,7 +7,7 @@ use micommunity::MiCommunityClient;
 use micommunity::parsers::{self, state_code};
 use migate::PassTokenSession;
 use miunlock_war_core::credit::WarStatus;
-use miunlock_war_core::offset::{OffsetOutcome, next_offset, target_send_ms};
+use miunlock_war_core::offset::{OffsetOutcome, QuotaDay, next_offset, quota_day, target_send_ms};
 use miunlock_war_core::time::format_gmt8;
 use miunlock_war_core::war::{ApplyResult, classify_apply};
 use reqwest::header::{
@@ -24,6 +24,8 @@ use crate::war::{calibrate, clock};
 pub struct WarOutcome {
     pub label: String,
     pub status: WarStatus,
+    /// Alasan terstruktur untuk ringkasan publik (tanpa detail teknis).
+    pub reason: WarReason,
     pub message: String,
     pub sent_at_ms: Option<i64>,
     pub est_arrival_ms: Option<i64>,
@@ -31,16 +33,30 @@ pub struct WarOutcome {
     pub offset_ms: i64,
 }
 
+/// Alasan hasil war yang aman ditampilkan ke channel publik.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarReason {
+    Success,
+    Quota,
+    AlreadyGranted,
+    NotEligible,
+    AccountRestricted,
+    Unknown,
+    Failed,
+}
+
 impl WarOutcome {
     fn new(
         account: &Account,
         status: WarStatus,
+        reason: WarReason,
         message: impl Into<String>,
         offset_ms: i64,
     ) -> Self {
         Self {
             label: account.label.clone(),
             status,
+            reason,
             message: message.into(),
             sent_at_ms: None,
             est_arrival_ms: None,
@@ -173,10 +189,16 @@ async fn execute_inner(
 
     let status = client.state().await?;
     if status.code != state_code::CAN_APPLY {
-        let message = if status.code == state_code::GRANTED {
-            "Akun sudah punya akses unlock; credit dikembalikan.".to_string()
+        let (reason, message) = if status.code == state_code::GRANTED {
+            (
+                WarReason::AlreadyGranted,
+                "Akun sudah punya akses unlock; credit dikembalikan.".to_string(),
+            )
         } else {
-            format!("Tidak bisa mengajukan: {}", status.message)
+            (
+                WarReason::NotEligible,
+                format!("Tidak bisa mengajukan: {}", status.message),
+            )
         };
         state
             .db
@@ -192,6 +214,7 @@ async fn execute_inner(
         return Ok(WarOutcome::new(
             account,
             WarStatus::Failed,
+            reason,
             message,
             offset_ms,
         ));
@@ -260,14 +283,29 @@ async fn execute_inner(
 
     let parsed = parsers::apply(&value);
     let server_ts = value.get("ts").and_then(Value::as_i64);
-    // `ts` adalah waktu respons Xiaomi (detik); dipakai untuk menyelaraskan offset.
-    let response_after_midnight = server_ts
-        .map(|ts| ts.saturating_mul(1000) >= midnight_ms)
-        .unwrap_or(true);
+    // Tanggal retry dari pesan lebih langsung daripada `ts` respons: ia menyebut
+    // hari kuota mana yang kena. `ts` (detik) dipakai bila tanggal tidak ada.
+    let quota_day_signal = quota_day(&parsed.message, midnight_ms);
+    let response_after_midnight = match quota_day_signal {
+        QuotaDay::Previous => false,
+        QuotaDay::Target => true,
+        QuotaDay::Unknown => server_ts
+            .map(|ts| ts.saturating_mul(1000) >= midnight_ms)
+            .unwrap_or(true),
+    };
     let response_delay_ms = server_ts
         .map(|ts| ts.saturating_mul(1000).saturating_sub(sent_at_ms))
         .unwrap_or(0)
         .max(0);
+    if let Some(ts) = server_ts {
+        tracing::info!(
+            account = account.id,
+            code = parsed.code,
+            quota_day = ?quota_day_signal,
+            queue_ms = ts.saturating_mul(1000).saturating_sub(sent_at_ms),
+            "hasil apply"
+        );
+    }
     let apply_result = classify_apply(parsed.code);
 
     match apply_result {
@@ -282,8 +320,13 @@ async fn execute_inner(
                     Some(parsed.code),
                 )
                 .await?;
-            let mut outcome =
-                WarOutcome::new(account, WarStatus::Success, parsed.message, offset_ms);
+            let mut outcome = WarOutcome::new(
+                account,
+                WarStatus::Success,
+                WarReason::Success,
+                parsed.message,
+                offset_ms,
+            );
             outcome.sent_at_ms = Some(sent_at_ms);
             outcome.est_arrival_ms = Some(est_arrival_ms);
             outcome.server_ts = server_ts;
@@ -325,7 +368,8 @@ async fn execute_inner(
             refund(state, user_id, run_id, war_date, credits).await?;
 
             let mut message = parsed.message;
-            if matches!(apply_result, ApplyResult::QuotaReached) {
+            // Tanpa timestamp server tidak ada bukti arah geseran; biarkan offset.
+            if matches!(apply_result, ApplyResult::QuotaReached) && server_ts.is_some() {
                 offset_ms = next_offset(
                     offset_ms,
                     OffsetOutcome::QuotaReached {
@@ -338,7 +382,13 @@ async fn execute_inner(
                 message.push_str(&format!(" (offset baru: {offset_ms} ms)"));
             }
 
-            let mut outcome = WarOutcome::new(account, WarStatus::Failed, message, offset_ms);
+            let reason = match apply_result {
+                ApplyResult::QuotaReached => WarReason::Quota,
+                ApplyResult::AccountError => WarReason::AccountRestricted,
+                _ => WarReason::Failed,
+            };
+            let mut outcome =
+                WarOutcome::new(account, WarStatus::Failed, reason, message, offset_ms);
             outcome.sent_at_ms = Some(sent_at_ms);
             outcome.est_arrival_ms = Some(est_arrival_ms);
             outcome.server_ts = server_ts;
@@ -375,6 +425,7 @@ async fn handle_unknown(
         WarOutcome::new(
             context.account,
             WarStatus::Success,
+            WarReason::Success,
             format!("Hasil tidak jelas ({note}), tetapi state menunjukkan akses diberikan."),
             offset_ms,
         )
@@ -383,6 +434,7 @@ async fn handle_unknown(
             UnknownRefundPolicy::Hold => WarOutcome::new(
                 context.account,
                 WarStatus::Unknown,
+                WarReason::Unknown,
                 format!("Hasil tidak jelas ({note}); credit ditahan sampai rekonsiliasi admin."),
                 offset_ms,
             ),
@@ -408,6 +460,7 @@ async fn handle_unknown(
                 WarOutcome::new(
                     context.account,
                     WarStatus::Failed,
+                    WarReason::Failed,
                     format!(
                         "Hasil tidak jelas ({note}) dan akses belum diberikan; credit dikembalikan."
                     ),

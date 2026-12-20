@@ -164,6 +164,8 @@ pub struct NotifyConfig {
     /// Tujuan notifikasi hasil war: `@username` channel atau id numerik.
     /// Kosong berarti notifikasi dimatikan.
     pub telegram_channel: String,
+    /// `owner/repo` GitHub untuk pengumuman rilis APK; kosong = nonaktif.
+    pub release_repo: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

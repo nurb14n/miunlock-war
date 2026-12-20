@@ -34,6 +34,7 @@ webhook_bind   = "127.0.0.1:8081"   # publikasikan lewat reverse proxy
 
 [notify]
 telegram_channel = ""   # "@username" atau "-100..."; kosong = nonaktif
+release_repo     = ""   # "owner/repo" GitHub untuk pengumuman rilis APK; kosong = nonaktif
 
 [security]
 allowed_user_ids = []   # legacy; bot hanya melayani admin_user_ids

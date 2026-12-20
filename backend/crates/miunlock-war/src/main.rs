@@ -44,13 +44,13 @@ async fn main() -> anyhow::Result<()> {
         midtrans: Arc::new(MidtransClient::from_env()),
     });
 
+    let bot = teloxide::Bot::from_env();
+
     // Selesaikan war yang tertinggal sebelum bot menerima jadwal baru.
-    match miunlock_war::war::reconcile::reconcile(&state).await {
+    match miunlock_war::war::reconcile::reconcile(&state, Some(&bot)).await {
         Ok(report) => tracing::info!("rekonsiliasi war: {report:?}"),
         Err(error) => tracing::error!("rekonsiliasi war gagal: {error:#}"),
     }
-
-    let bot = teloxide::Bot::from_env();
 
     // Webhook pembayaran berjalan di samping bot.
     let webhook_state = Arc::clone(&state);
@@ -63,6 +63,12 @@ async fn main() -> anyhow::Result<()> {
             tracing::error!("webhook Midtrans berhenti: {error:#}");
         }
     });
+
+    // Pemantau rilis APK: umumkan versi baru ke channel bila dikonfigurasi.
+    tokio::spawn(miunlock_war::release_watch::run(
+        Arc::clone(&state),
+        bot.clone(),
+    ));
 
     bot::run(bot, state).await;
     Ok(())

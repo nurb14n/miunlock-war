@@ -8,10 +8,13 @@ use anyhow::{Result, anyhow};
 use micommunity::MiCommunityClient;
 use micommunity::parsers::state_code;
 use miunlock_war_core::credit::WarStatus;
+use teloxide::prelude::*;
+use teloxide::types::ParseMode;
 
+use crate::bot::views;
 use crate::state::AppState;
 use crate::store::war_runs::OpenWarRun;
-use crate::war::runner;
+use crate::war::{runner, scheduler};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
@@ -22,12 +25,15 @@ pub struct ReconcileReport {
 
 /// Selesaikan semua run yang belum terminal. Jalankan sebelum bot menerima
 /// perintah baru agar tidak bersaing dengan task war yang baru dibuat.
-pub async fn reconcile(state: &AppState) -> Result<ReconcileReport> {
+///
+/// Bila `bot` tersedia dan channel notifikasi dikonfigurasi, hasil rekonsiliasi
+/// (batal/refund/akses diberikan) juga diumumkan ke channel.
+pub async fn reconcile(state: &AppState, bot: Option<&Bot>) -> Result<ReconcileReport> {
     let mut report = ReconcileReport::default();
 
     for run in state.db.open_war_runs().await? {
         match run.status.as_str() {
-            "reserved" => match settle_failed(state, &run).await {
+            "reserved" => match settle_failed(state, &run, bot).await {
                 Ok(()) => report.refunded += 1,
                 Err(error) => {
                     tracing::error!("rekonsiliasi run {} gagal: {error:#}", run.id);
@@ -35,14 +41,14 @@ pub async fn reconcile(state: &AppState) -> Result<ReconcileReport> {
                 }
             },
             "sent" | "unknown" => match check_granted(state, &run).await {
-                Ok(true) => match settle_success(state, &run).await {
+                Ok(true) => match settle_success(state, &run, bot).await {
                     Ok(()) => report.consumed += 1,
                     Err(error) => {
                         tracing::error!("rekonsiliasi run {} gagal: {error:#}", run.id);
                         report.left_open += 1;
                     }
                 },
-                Ok(false) => match settle_failed(state, &run).await {
+                Ok(false) => match settle_failed(state, &run, bot).await {
                     Ok(()) => report.refunded += 1,
                     Err(error) => {
                         tracing::error!("rekonsiliasi run {} gagal: {error:#}", run.id);
@@ -68,22 +74,61 @@ fn status_of(run: &OpenWarRun) -> Result<WarStatus> {
     WarStatus::parse(&run.status).ok_or_else(|| anyhow!("status war tidak dikenal: {}", run.status))
 }
 
-async fn settle_failed(state: &AppState, run: &OpenWarRun) -> Result<()> {
+async fn settle_failed(state: &AppState, run: &OpenWarRun, bot: Option<&Bot>) -> Result<()> {
     let from = status_of(run)?;
     state
         .db
         .record_war_result(run.id, from, WarStatus::Failed, None, None)
         .await?;
-    runner::refund(state, run.tg_user_id, run.id, &run.war_date, run.credits).await
+    runner::refund(state, run.tg_user_id, run.id, &run.war_date, run.credits).await?;
+    let reason = if from == WarStatus::Reserved {
+        "War dibatalkan; credit dikembalikan."
+    } else {
+        "Hasil belum pasti dan akses belum diberikan; credit dikembalikan."
+    };
+    notify_channel(state, bot, &run.war_date, "failed", reason, &run.label).await;
+    Ok(())
 }
 
-async fn settle_success(state: &AppState, run: &OpenWarRun) -> Result<()> {
+async fn settle_success(state: &AppState, run: &OpenWarRun, bot: Option<&Bot>) -> Result<()> {
     let from = status_of(run)?;
     state
         .db
         .record_war_result(run.id, from, WarStatus::Success, None, None)
         .await?;
+    notify_channel(
+        state,
+        bot,
+        &run.war_date,
+        "success",
+        "Akses unlock sudah diberikan.",
+        &run.label,
+    )
+    .await;
     Ok(())
+}
+
+/// Umumkan hasil rekonsiliasi ke channel bila dikonfigurasi; kegagalan hanya di-log.
+async fn notify_channel(
+    state: &AppState,
+    bot: Option<&Bot>,
+    war_date: &str,
+    status: &str,
+    reason: &str,
+    account: &str,
+) {
+    let Some(bot) = bot else { return };
+    let Some(target) = scheduler::parse_notify_target(&state.config.notify.telegram_channel) else {
+        return;
+    };
+    let view = views::war_channel_result(war_date, status, reason, Some(account));
+    if let Err(error) = bot
+        .send_message(target, view.text)
+        .parse_mode(ParseMode::Html)
+        .await
+    {
+        tracing::warn!("notifikasi channel rekonsiliasi gagal: {error}");
+    }
 }
 
 async fn check_granted(state: &AppState, run: &OpenWarRun) -> Result<bool> {
@@ -134,7 +179,7 @@ mod tests {
         let temp = TempDir::new();
         let state = AppState::for_test(db.clone(), temp.path());
 
-        let report = reconcile(&state).await.unwrap();
+        let report = reconcile(&state, None).await.unwrap();
         assert_eq!(
             report,
             ReconcileReport {

@@ -10,7 +10,7 @@ use teloxide::types::{ChatId, ParseMode, Recipient};
 
 use crate::state::AppState;
 use crate::store::accounts::Account;
-use crate::war::runner;
+use crate::war::runner::{self, WarReason};
 
 /// Tujuan notifikasi hasil war.
 struct Notify {
@@ -142,6 +142,23 @@ async fn schedule_at(
         .transition_war_run(run_id, WarStatus::Scheduled, WarStatus::Reserved)
         .await?;
 
+    // Konfirmasi ke channel publik bahwa war sudah masuk antrean.
+    if let Some(Notify {
+        bot,
+        target,
+        channel: true,
+    }) = &notify
+    {
+        let view = crate::bot::views::war_channel_scheduled(war_date, &account.label);
+        if let Err(error) = bot
+            .send_message(target.clone(), view.text)
+            .parse_mode(ParseMode::Html)
+            .await
+        {
+            tracing::warn!("notifikasi jadwal war gagal: {error}");
+        }
+    }
+
     let task_state = Arc::clone(&state);
     let task_account = account.clone();
     let task_date = war_date.to_string();
@@ -175,7 +192,7 @@ async fn schedule_at(
         if let Some(notify) = notify {
             let view = if notify.channel {
                 let (status, reason) = match &result {
-                    Ok(outcome) => channel_summary(outcome.status, &outcome.message),
+                    Ok(outcome) => channel_summary(outcome.status, outcome.reason),
                     Err(_) => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
                 };
                 crate::bot::views::war_channel_result(
@@ -213,14 +230,20 @@ async fn schedule_at(
 }
 
 /// Ringkasan status war untuk channel publik (tanpa detail teknis).
-fn channel_summary(status: WarStatus, message: &str) -> (&'static str, &'static str) {
+fn channel_summary(status: WarStatus, reason: WarReason) -> (&'static str, &'static str) {
     match status {
         WarStatus::Success => ("success", "Permohonan unlock berhasil dikirim."),
         WarStatus::Unknown => ("unknown", "Hasil belum pasti; menunggu konfirmasi server."),
-        _ if message.to_lowercase().contains("quota") => {
-            ("failed", "Kuota harian Xiaomi habis; coba lagi besok.")
-        }
-        _ => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
+        _ => match reason {
+            WarReason::Quota => ("failed", "Kuota harian Xiaomi habis; coba lagi besok."),
+            WarReason::AlreadyGranted => (
+                "failed",
+                "Akun sudah punya akses unlock; credit dikembalikan.",
+            ),
+            WarReason::NotEligible => ("failed", "Akun belum memenuhi syarat war; cek aplikasi."),
+            WarReason::AccountRestricted => ("failed", "Akun dibatasi Xiaomi; coba lagi nanti."),
+            _ => ("failed", "Permohonan gagal. Detail tersedia di aplikasi."),
+        },
     }
 }
 
@@ -248,22 +271,26 @@ mod tests {
     #[test]
     fn channel_summary_hides_technical_details() {
         assert_eq!(
-            channel_summary(WarStatus::Success, "ok"),
+            channel_summary(WarStatus::Success, WarReason::Success),
             ("success", "Permohonan unlock berhasil dikirim.")
         );
         assert_eq!(
-            channel_summary(
-                WarStatus::Failed,
-                "Application quota limit reached,please try again after 12/19"
-            ),
+            channel_summary(WarStatus::Failed, WarReason::Quota),
             ("failed", "Kuota harian Xiaomi habis; coba lagi besok.")
         );
         assert_eq!(
-            channel_summary(WarStatus::Failed, "kode tak dikenal"),
+            channel_summary(WarStatus::Failed, WarReason::AlreadyGranted),
+            (
+                "failed",
+                "Akun sudah punya akses unlock; credit dikembalikan."
+            )
+        );
+        assert_eq!(
+            channel_summary(WarStatus::Failed, WarReason::Failed),
             ("failed", "Permohonan gagal. Detail tersedia di aplikasi.")
         );
         assert_eq!(
-            channel_summary(WarStatus::Unknown, ""),
+            channel_summary(WarStatus::Unknown, WarReason::Unknown),
             ("unknown", "Hasil belum pasti; menunggu konfirmasi server.")
         );
     }

@@ -3,6 +3,8 @@
 //! `offset_ms` bersifat relatif terhadap 00:00 GMT+8: negatif berarti kirim
 //! lebih awal dari perkiraan tiba tepat waktu, positif berarti lebih telat.
 
+use crate::time;
+
 /// Batas dan langkah penyesuaian offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OffsetPolicy {
@@ -47,23 +49,67 @@ pub enum OffsetOutcome {
     Unknown,
 }
 
+/// Hari kuota yang dikenai oleh penolakan apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaDay {
+    /// Kuota hari sebelum war: request diproses sebelum tengah malam.
+    Previous,
+    /// Kuota hari target: request diproses setelah tengah malam.
+    Target,
+    /// Tidak bisa ditentukan dari pesan.
+    Unknown,
+}
+
+/// Tentukan hari kuota dari pesan `try again after MM/DD ...`.
+///
+/// `midnight_ms` adalah 00:00 GMT+8 dari tanggal war. Pesan yang menyebut
+/// tanggal war berarti request masuk kuota hari lama; tanggal berikutnya
+/// berarti request sudah masuk hari target.
+#[must_use]
+pub fn quota_day(message: &str, midnight_ms: i64) -> QuotaDay {
+    let Some((month, day)) = retry_mmdd(message) else {
+        return QuotaDay::Unknown;
+    };
+    let (_, war_month, war_day) = time::date_gmt8(midnight_ms);
+    let (_, next_month, next_day) = time::date_gmt8(midnight_ms.saturating_add(time::DAY_MS));
+    if (month, day) == (war_month, war_day) {
+        QuotaDay::Previous
+    } else if (month, day) == (next_month, next_day) {
+        QuotaDay::Target
+    } else {
+        QuotaDay::Unknown
+    }
+}
+
+/// Ambil `MM/DD` setelah kata `after` pada pesan.
+fn retry_mmdd(message: &str) -> Option<(u32, u32)> {
+    let rest = message.split("after ").nth(1)?;
+    let token = rest.split([' ', '(', ',']).next()?;
+    let (month, day) = token.split_once('/')?;
+    Some((month.trim().parse().ok()?, day.trim().parse().ok()?))
+}
+
 /// Hitung offset berikutnya dari hasil percobaan terakhir.
 ///
 /// Jika respons datang setelah tengah malam, pengiriman digeser lebih awal
-/// sebesar jeda respons agar pemrosesan jatuh tepat 00:00:00. Jika respons
-/// datang sebelum tengah malam, pengajuan dianggap masuk kuota hari lama
-/// sehingga pengiriman digeser lebih telat satu langkah.
+/// sebesar jeda respons agar masuk antrean sebelum batas kuota. Batas paling
+/// awal mengikuti [`OffsetPolicy::min_ms`]. Jika respons datang sebelum tengah
+/// malam, pengajuan dianggap masuk kuota hari lama sehingga offset dikembalikan
+/// ke boundary (0). Hasil lain tidak mengubah offset.
 #[must_use]
 pub fn next_offset(current_ms: i64, outcome: OffsetOutcome, policy: OffsetPolicy) -> i64 {
     match outcome {
         OffsetOutcome::QuotaReached {
             response_after_midnight: true,
             response_delay_ms,
-        } => policy.clamp(current_ms - response_delay_ms.max(policy.step_ms)),
+        } => {
+            let shifted = current_ms.saturating_sub(response_delay_ms.max(policy.step_ms));
+            policy.clamp(shifted)
+        }
         OffsetOutcome::QuotaReached {
             response_after_midnight: false,
             ..
-        } => policy.clamp(current_ms + policy.step_ms),
+        } => policy.clamp(0),
         OffsetOutcome::Success
         | OffsetOutcome::Transient
         | OffsetOutcome::AccountError
@@ -118,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_response_before_midnight_sends_later() {
+    fn quota_response_before_midnight_resets_to_boundary() {
         let policy = OffsetPolicy::default();
         let next = next_offset(
             -100,
@@ -128,22 +174,90 @@ mod tests {
             },
             policy,
         );
-        assert_eq!(next, -75);
+        assert_eq!(next, 0);
     }
 
     #[test]
     fn quota_response_after_midnight_shifts_by_response_delay() {
         let policy = OffsetPolicy::default();
-        // Respons 3 detik setelah tengah malam -> kirim 3 detik lebih awal.
         let next = next_offset(
-            -25,
+            0,
+            OffsetOutcome::QuotaReached {
+                response_after_midnight: true,
+                response_delay_ms: 100,
+            },
+            policy,
+        );
+        assert_eq!(next, -100);
+    }
+
+    #[test]
+    fn quota_response_after_midnight_respects_policy_min() {
+        let policy = OffsetPolicy {
+            min_ms: -500,
+            ..OffsetPolicy::default()
+        };
+        let next = next_offset(
+            0,
             OffsetOutcome::QuotaReached {
                 response_after_midnight: true,
                 response_delay_ms: 3_035,
             },
             policy,
         );
-        assert_eq!(next, -3_060);
+        assert_eq!(next, -500);
+    }
+
+    #[test]
+    fn quota_after_midnight_never_passes_policy_min() {
+        let policy = OffsetPolicy {
+            min_ms: -500,
+            ..OffsetPolicy::default()
+        };
+        for current in [-400, -500, -1_000] {
+            let next = next_offset(
+                current,
+                OffsetOutcome::QuotaReached {
+                    response_after_midnight: true,
+                    response_delay_ms: 5_000,
+                },
+                policy,
+            );
+            assert_eq!(next, -500);
+        }
+    }
+
+    #[test]
+    fn quota_day_reads_retry_date() {
+        const DEC17: i64 = 1_797_436_800_000;
+        assert_eq!(
+            quota_day(
+                "Application quota limit reached,please try again after 12/17 (mm/dd) 00:00 (GMT+8)",
+                DEC17
+            ),
+            QuotaDay::Previous
+        );
+        assert_eq!(
+            quota_day(
+                "Application quota limit reached,please try again after 12/18 (mm/dd) 00:00 (GMT+8)",
+                DEC17
+            ),
+            QuotaDay::Target
+        );
+        assert_eq!(quota_day("tanpa tanggal", DEC17), QuotaDay::Unknown);
+        assert_eq!(quota_day("try again after 11/30", DEC17), QuotaDay::Unknown);
+    }
+
+    #[test]
+    fn quota_day_handles_year_rollover_and_single_digits() {
+        const DEC17: i64 = 1_797_436_800_000;
+        let dec31 = DEC17 + 14 * time::DAY_MS;
+        assert_eq!(quota_day("after 12/31", dec31), QuotaDay::Previous);
+        assert_eq!(quota_day("after 01/01", dec31), QuotaDay::Target);
+
+        let jan5 = DEC17 + 19 * time::DAY_MS;
+        assert_eq!(quota_day("after 1/5", jan5), QuotaDay::Previous);
+        assert_eq!(quota_day("after 1/6", jan5), QuotaDay::Target);
     }
 
     #[test]
@@ -163,6 +277,8 @@ mod tests {
     #[test]
     fn offsets_are_clamped() {
         let policy = OffsetPolicy::default();
+        assert_eq!(next_offset(500, OffsetOutcome::Success, policy), 100);
+        assert_eq!(next_offset(-9_000, OffsetOutcome::Success, policy), -5_000);
         assert_eq!(
             next_offset(
                 100,
@@ -172,7 +288,7 @@ mod tests {
                 },
                 policy
             ),
-            100
+            0
         );
         assert_eq!(
             next_offset(

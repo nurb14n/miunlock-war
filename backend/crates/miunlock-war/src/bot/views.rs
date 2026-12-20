@@ -183,6 +183,18 @@ pub fn war_channel_result(
     View::new(text, Vec::new())
 }
 
+/// Konfirmasi jadwal war untuk channel publik (identitas disamarkan).
+pub fn war_channel_scheduled(war_date: &str, account: &str) -> View {
+    View::new(
+        format!(
+            "🗓 <b>War Mi Unlock dijadwalkan · {}</b>\n👤 {}\nCredit ditahan; hasil dikirim setelah war.",
+            escape_html(war_date),
+            escape_html(&mask_identity(account))
+        ),
+        Vec::new(),
+    )
+}
+
 /// Samarkan identitas akun: email -> `wid*****@gmail.com`, nomor/ID ->
 /// `12******90`. Beberapa bagian dipisah `/` disamarkan satu per satu.
 #[must_use]
@@ -239,6 +251,15 @@ mod tests {
         assert!(view.markup.inline_keyboard.is_empty());
         assert!(view.text.contains("Kuota harian Xiaomi habis"));
         assert!(!view.text.contains("offset"));
+        assert!(!view.text.contains("widyanurbiantoro"));
+    }
+
+    #[test]
+    fn scheduled_channel_message_masks_identity() {
+        let view = war_channel_scheduled("2026-12-21", "widyanurbiantoro@gmail.com");
+        assert!(view.markup.inline_keyboard.is_empty());
+        assert!(view.text.contains("2026-12-21"));
+        assert!(view.text.contains("dijadwalkan"));
         assert!(!view.text.contains("widyanurbiantoro"));
     }
 
