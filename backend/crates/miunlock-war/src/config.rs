@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(config.war.max_post_attempts, 3);
         assert_eq!(config.timing.offset_min_ms, -5000);
         assert_eq!(config.timing.offset_max_ms, 100);
-        assert_eq!(config.timing.offset_step_ms, 25);
+        assert_eq!(config.timing.offset_step_ms, 50);
         assert!(config.credits.refund_on_failure);
         assert_eq!(config.payments.provider, PaymentProvider::Midtrans);
         assert!(config.security.allowed_user_ids.is_empty());

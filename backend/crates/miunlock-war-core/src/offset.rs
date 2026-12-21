@@ -18,7 +18,7 @@ impl Default for OffsetPolicy {
         Self {
             min_ms: -5_000,
             max_ms: 100,
-            step_ms: 25,
+            step_ms: 50,
         }
     }
 }
@@ -94,8 +94,9 @@ fn retry_mmdd(message: &str) -> Option<(u32, u32)> {
 /// Jika respons datang setelah tengah malam, pengiriman digeser lebih awal
 /// sebesar jeda respons agar masuk antrean sebelum batas kuota. Batas paling
 /// awal mengikuti [`OffsetPolicy::min_ms`]. Jika respons datang sebelum tengah
-/// malam, pengajuan dianggap masuk kuota hari lama sehingga offset dikembalikan
-/// ke boundary (0). Hasil lain tidak mengubah offset.
+/// malam, pengajuan dianggap masuk kuota hari lama sehingga pengiriman digeser
+/// lebih telat satu langkah ([`OffsetPolicy::step_ms`]) ke arah 0. Hasil lain
+/// tidak mengubah offset.
 #[must_use]
 pub fn next_offset(current_ms: i64, outcome: OffsetOutcome, policy: OffsetPolicy) -> i64 {
     match outcome {
@@ -109,7 +110,7 @@ pub fn next_offset(current_ms: i64, outcome: OffsetOutcome, policy: OffsetPolicy
         OffsetOutcome::QuotaReached {
             response_after_midnight: false,
             ..
-        } => policy.clamp(0),
+        } => policy.clamp(current_ms.saturating_add(policy.step_ms)),
         OffsetOutcome::Success
         | OffsetOutcome::Transient
         | OffsetOutcome::AccountError
@@ -146,7 +147,7 @@ mod tests {
         let policy = OffsetPolicy::default();
         assert_eq!(
             (policy.min_ms, policy.max_ms, policy.step_ms),
-            (-5_000, 100, 25)
+            (-5_000, 100, 50)
         );
     }
 
@@ -164,17 +165,20 @@ mod tests {
     }
 
     #[test]
-    fn quota_response_before_midnight_resets_to_boundary() {
+    fn quota_response_before_midnight_sends_later_gradually() {
         let policy = OffsetPolicy::default();
-        let next = next_offset(
-            -100,
-            OffsetOutcome::QuotaReached {
-                response_after_midnight: false,
-                response_delay_ms: 3_000,
-            },
-            policy,
-        );
-        assert_eq!(next, 0);
+        let mut offset = -500;
+        for expected in [-450, -400, -350] {
+            offset = next_offset(
+                offset,
+                OffsetOutcome::QuotaReached {
+                    response_after_midnight: false,
+                    response_delay_ms: 3_000,
+                },
+                policy,
+            );
+            assert_eq!(offset, expected);
+        }
     }
 
     #[test]
@@ -271,7 +275,7 @@ mod tests {
             },
             policy,
         );
-        assert_eq!(next, -125);
+        assert_eq!(next, -150);
     }
 
     #[test]
@@ -288,7 +292,7 @@ mod tests {
                 },
                 policy
             ),
-            0
+            100
         );
         assert_eq!(
             next_offset(

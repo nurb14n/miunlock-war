@@ -21,7 +21,7 @@ safety_margin_ms    = 0
 fallback_offset_ms  = 0
 offset_min_ms       = -5000
 offset_max_ms       = 100
-offset_step_ms      = 25
+offset_step_ms      = 50
 
 [credits]
 refund_on_failure = true
