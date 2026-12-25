@@ -217,12 +217,15 @@ async fn schedule_at(
                     ),
                 }
             };
-            let _ = notify
+            if let Err(error) = notify
                 .bot
                 .send_message(notify.target, view.text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(view.markup)
-                .await;
+                .await
+            {
+                tracing::warn!("notifikasi hasil war gagal: {error}");
+            }
         }
     });
 

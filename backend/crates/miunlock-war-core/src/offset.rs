@@ -92,21 +92,19 @@ fn retry_mmdd(message: &str) -> Option<(u32, u32)> {
 /// Hitung offset berikutnya dari hasil percobaan terakhir.
 ///
 /// Jika respons datang setelah tengah malam, pengiriman digeser lebih awal
-/// sebesar jeda respons agar masuk antrean sebelum batas kuota. Batas paling
-/// awal mengikuti [`OffsetPolicy::min_ms`]. Jika respons datang sebelum tengah
-/// malam, pengajuan dianggap masuk kuota hari lama sehingga pengiriman digeser
-/// lebih telat satu langkah ([`OffsetPolicy::step_ms`]) ke arah 0. Hasil lain
-/// tidak mengubah offset.
+/// satu langkah ([`OffsetPolicy::step_ms`]) saja. Jeda respons (`queue_ms`
+/// Xiaomi bisa beberapa detik) tidak dipakai sebagai besar geseran karena
+/// akan menggeser jauh ke kuota hari lama. Jika respons datang sebelum
+/// tengah malam, pengajuan dianggap masuk kuota hari lama sehingga
+/// pengiriman digeser lebih telat satu langkah ke arah 0. Batas awal dan
+/// akhir mengikuti [`OffsetPolicy`]. Hasil lain tidak mengubah offset.
 #[must_use]
 pub fn next_offset(current_ms: i64, outcome: OffsetOutcome, policy: OffsetPolicy) -> i64 {
     match outcome {
         OffsetOutcome::QuotaReached {
             response_after_midnight: true,
-            response_delay_ms,
-        } => {
-            let shifted = current_ms.saturating_sub(response_delay_ms.max(policy.step_ms));
-            policy.clamp(shifted)
-        }
+            ..
+        } => policy.clamp(current_ms.saturating_sub(policy.step_ms)),
         OffsetOutcome::QuotaReached {
             response_after_midnight: false,
             ..
@@ -182,17 +180,19 @@ mod tests {
     }
 
     #[test]
-    fn quota_response_after_midnight_shifts_by_response_delay() {
+    fn quota_response_after_midnight_shifts_by_one_step_only() {
         let policy = OffsetPolicy::default();
-        let next = next_offset(
-            0,
-            OffsetOutcome::QuotaReached {
-                response_after_midnight: true,
-                response_delay_ms: 100,
-            },
-            policy,
-        );
-        assert_eq!(next, -100);
+        for delay in [0, 100, 4_109] {
+            let next = next_offset(
+                -100,
+                OffsetOutcome::QuotaReached {
+                    response_after_midnight: true,
+                    response_delay_ms: delay,
+                },
+                policy,
+            );
+            assert_eq!(next, -150, "delay {delay} ms tidak boleh overshoot");
+        }
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
             ..OffsetPolicy::default()
         };
         let next = next_offset(
-            0,
+            -480,
             OffsetOutcome::QuotaReached {
                 response_after_midnight: true,
                 response_delay_ms: 3_035,
@@ -218,7 +218,7 @@ mod tests {
             min_ms: -500,
             ..OffsetPolicy::default()
         };
-        for current in [-400, -500, -1_000] {
+        for current in [-480, -500, -1_000] {
             let next = next_offset(
                 current,
                 OffsetOutcome::QuotaReached {
@@ -296,7 +296,7 @@ mod tests {
         );
         assert_eq!(
             next_offset(
-                -4_900,
+                -4_960,
                 OffsetOutcome::QuotaReached {
                     response_after_midnight: true,
                     response_delay_ms: 3_000
