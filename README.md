@@ -6,7 +6,7 @@ Repo ini adalah rewrite aktif dari [MiCommunityTool](https://github.com/MiForge/
 
 ## Komponen
 
-- **`app/`** - APK Android "Miunlock War" (Kotlin + Jetpack Compose Material 3):
+- **`android/`** - APK Android "Miunlock War" (Kotlin + Jetpack Compose Material 3):
   login akun Mi (captcha + verifikasi 2FA), login akun klien, kirim sesi + service token ke server, dashboard credit, dan penjadwalan war.
 - **`backend/`** - server Rust (workspace di `backend/`):
   - `miunlock-war` - binary bot Telegram admin, API klien, war engine (scheduler + runner timing NTP/RTT), pembayaran Midtrans.
@@ -36,7 +36,7 @@ development Termux di [`backend/deploy/termux/README.md`](backend/deploy/termux/
 ### APK
 
 ```bash
-ANDROID_HOME=$HOME/android-sdk app/gradlew -p app :app:assembleDebug
+ANDROID_HOME=$HOME/android-sdk android/gradlew -p android :app:assembleDebug
 ```
 
 Untuk release bertanda tangan yang langsung diterbitkan ke GitHub:

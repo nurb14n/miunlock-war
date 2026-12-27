@@ -8,6 +8,26 @@ val keystoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
     ?.let { file(it) }
 val hasReleaseKeystore = keystoreFile?.exists() == true
 
+// Build release manual tanpa signing env diam-diam menghasilkan APK unsigned
+// dengan versionCode 1/versionName 0.3.0. Gagalkan lebih awal agar tidak
+// terpublikasi tanpa disadari; debug dan task non-release tetap aman.
+listOf("assembleRelease", "bundleRelease", "lintRelease").forEach { taskName ->
+    tasks.matching { it.name == taskName }.configureEach {
+        doFirst {
+            check(hasReleaseKeystore) {
+                "Signing release belum dikonfigurasi: set ANDROID_KEYSTORE_PATH ke keystore release, " +
+                    "lalu ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, dan ANDROID_KEY_PASSWORD."
+            }
+            check(!System.getenv("ANDROID_VERSION_CODE").isNullOrBlank()) {
+                "ANDROID_VERSION_CODE wajib diset untuk build release (script: scripts/release-local.sh)."
+            }
+            check(!System.getenv("ANDROID_VERSION_NAME").isNullOrBlank()) {
+                "ANDROID_VERSION_NAME wajib diset untuk build release (script: scripts/release-local.sh)."
+            }
+        }
+    }
+}
+
 android {
     namespace = "id.miwar.login"
     // Compose BOM 2026.12.00 mensyaratkan compileSdk 37.1+.

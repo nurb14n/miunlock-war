@@ -65,6 +65,9 @@ class LoginController(private val scope: CoroutineScope) {
     private val http = OkHttpClient()
 
     fun restore(context: Context) {
+        // LaunchedEffect dapat dipanggil ulang sebelum recompose memakai state
+        // terbaru; restore bersifat sinkron sehingga guard ini membuatnya idempotent.
+        if (state.restored) return
         val sessions = SessionPrefs.loadSessions(context)
         if (sessions.isNotEmpty()) {
             // Normalisasi format lama (satu sesi) ke daftar.
@@ -376,7 +379,17 @@ class LoginController(private val scope: CoroutineScope) {
     }
 
     fun chooseVerify(context: Context, option: Int) {
-        val addressType = if (option == 4) "PH" else "EM"
+        val addressType = when (option) {
+            4 -> "PH"
+            8 -> "EM"
+            else -> {
+                state = state.copy(
+                    error = "Metode verifikasi ini tidak didukung aplikasi.",
+                    status = null,
+                )
+                return
+            }
+        }
         // Dialog tetap terbuka sampai kode benar-benar terkirim; error tampil inline.
         state = state.copy(
             loading = true,

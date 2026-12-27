@@ -1329,14 +1329,18 @@ private fun VerifyDialog(controller: LoginController, options: List<Int>) {
                     val (title, subtitle, addressType) = when (option) {
                         4 -> Triple("SMS ke HP", "Kode dikirim ke nomor HP terdaftar.", "PH")
                         8 -> Triple("Email", "Kode dikirim ke email akun Mi.", "EM")
-                        else -> Triple("Metode $option", "", null)
+                        else -> Triple(
+                            "Metode $option",
+                            "Metode ini tidak didukung aplikasi.",
+                            null,
+                        )
                     }
                     val sendingThis = state.loading &&
                         addressType != null &&
                         state.addressType == addressType
                     OutlinedButton(
                         onClick = { controller.chooseVerify(context, option) },
-                        enabled = !state.loading,
+                        enabled = !state.loading && addressType != null,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()

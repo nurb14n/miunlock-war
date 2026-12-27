@@ -130,7 +130,11 @@ def gh_api(*args):
         print("WARN gh api gagal:", args[0], r.stderr.strip()[:200], file=sys.stderr)
         return None
     return json.loads(r.stdout) if r.stdout.strip() else {}
-deleted = kept = 0
+# Kumpulkan semua artifact dulu sebelum menghapus. Menghapus sambil
+# paging maju menggeser item halaman berikutnya sehingga sebagian
+# terlewat. Hitung deleted hanya bila DELETE benar-benar sukses.
+stale = []
+kept = 0
 page = 1
 while True:
     d = gh_api(f"repos/{repo}/actions/artifacts?page={page}&per_page=100")
@@ -141,13 +145,16 @@ while True:
         break
     for a in arts:
         if a.get("created_at", "") < cutoff:
-            gh_api("-X", "DELETE", f"repos/{repo}/actions/artifacts/{a['id']}")
-            deleted += 1
+            stale.append(a["id"])
         else:
             kept += 1
     if len(arts) < 100:
         break
     page += 1
+deleted = 0
+for aid in stale:
+    if gh_api("-X", "DELETE", f"repos/{repo}/actions/artifacts/{aid}") is not None:
+        deleted += 1
 print(f"DELETED={deleted} KEPT={kept}")
 PYEOF
     ); then
@@ -195,7 +202,7 @@ ok "keystore: $KEYSTORE"
 # run/100 . (run/10)%10 . run%10. Jadi naik satu run otomatis rollover
 # 9 -> 0 ke grup atas: v0.3.9 (run 39) -> v0.4.0 (run 40).
 # Tag TIDAK dihitung aritmetika per komponen.
-BASE_TAG="android/v0.3.0"   # versi default app/build.gradle.kts saat belum ada rilis
+BASE_TAG="android/v0.3.0"   # versi default android/app/build.gradle.kts saat belum ada rilis
 PREV_TAG=$(android_releases | head -1 | cut -f1)
 if [ -z "$PREV_TAG" ]; then
   PREV_TAG=$(git tag --list 'android/v*' --sort=-v:refname | head -1)
@@ -293,7 +300,7 @@ run_gradle() {
   step "$desc"
   local raw="$LOG_DIR/gradle.raw.log" log="$LOG_DIR/gradle.log"
   local rc=0
-  app/gradlew -p app "$@" --no-daemon --console=plain --max-workers=1 >"$raw" 2>&1 || rc=$?
+  android/gradlew -p android "$@" --no-daemon --console=plain --max-workers=1 >"$raw" 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then
     grep -v -e "No package ID 7f found for resource ID" \
       -e "Unable to set daemon's environment variables" "$raw" >"$log" || true
@@ -315,7 +322,7 @@ run_gradle() {
 }
 
 # Daemon dimatikan di akhir agar RAM tidak tertahan.
-cleanup_gradle() { app/gradlew -p app --stop >/dev/null 2>&1 || true; }
+cleanup_gradle() { android/gradlew -p android --stop >/dev/null 2>&1 || true; }
 trap 'cleanup_gradle; rm -rf "$LOG_DIR"' EXIT
 
 START=$(date +%s)
@@ -332,7 +339,7 @@ BUILD_SECONDS=$(( $(date +%s) - START ))
 
 # --- Verifikasi signature + staging aset ---
 step "Verifikasi signature & staging aset"
-APK=app/app/build/outputs/apk/release/app-release.apk
+APK=android/app/build/outputs/apk/release/app-release.apk
 [ -s "$APK" ] || fatal "APK tidak ditemukan: $APK"
 [ -n "$APKSIGNER" ] || fatal "apksigner tidak ditemukan (build-tools atau PATH)"
 [ -n "$KEYTOOL" ] || fatal "keytool tidak ditemukan"
@@ -366,7 +373,7 @@ NOTES_FILE=$(mktemp)
   echo "Rilis Android Miunlock War v$VERSION (versionCode $RUN)."
   echo
   echo "Perubahan sejak $PREV_TAG:"
-  (git log --oneline "${PREV_TAG}..HEAD" -- app 2>/dev/null || git log --oneline -20 -- app) | sed 's/^/- /' | head -60
+  (git log --oneline "${PREV_TAG}..HEAD" -- android 2>/dev/null || git log --oneline -20 -- android) | sed 's/^/- /' | head -60
 } > "$NOTES_FILE"
 if ! run_capture "gh release create $TAG" \
     gh release create "$TAG" -R "$REPO" "dist-release/$APK_NAME" "dist-release/$APK_NAME.sha256" \
