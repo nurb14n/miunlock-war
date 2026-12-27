@@ -18,7 +18,7 @@ impl Default for OffsetPolicy {
         Self {
             min_ms: -5_000,
             max_ms: 100,
-            step_ms: 50,
+            step_ms: 5,
         }
     }
 }
@@ -145,7 +145,7 @@ mod tests {
         let policy = OffsetPolicy::default();
         assert_eq!(
             (policy.min_ms, policy.max_ms, policy.step_ms),
-            (-5_000, 100, 50)
+            (-5_000, 100, 5)
         );
     }
 
@@ -166,7 +166,7 @@ mod tests {
     fn quota_response_before_midnight_sends_later_gradually() {
         let policy = OffsetPolicy::default();
         let mut offset = -500;
-        for expected in [-450, -400, -350] {
+        for expected in [-495, -490, -485] {
             offset = next_offset(
                 offset,
                 OffsetOutcome::QuotaReached {
@@ -191,7 +191,7 @@ mod tests {
                 },
                 policy,
             );
-            assert_eq!(next, -150, "delay {delay} ms tidak boleh overshoot");
+            assert_eq!(next, -105, "delay {delay} ms tidak boleh overshoot");
         }
     }
 
@@ -202,7 +202,7 @@ mod tests {
             ..OffsetPolicy::default()
         };
         let next = next_offset(
-            -480,
+            -496,
             OffsetOutcome::QuotaReached {
                 response_after_midnight: true,
                 response_delay_ms: 3_035,
@@ -218,7 +218,7 @@ mod tests {
             min_ms: -500,
             ..OffsetPolicy::default()
         };
-        for current in [-480, -500, -1_000] {
+        for current in [-496, -500, -1_000] {
             let next = next_offset(
                 current,
                 OffsetOutcome::QuotaReached {
@@ -275,7 +275,7 @@ mod tests {
             },
             policy,
         );
-        assert_eq!(next, -150);
+        assert_eq!(next, -105);
     }
 
     #[test]
@@ -296,7 +296,7 @@ mod tests {
         );
         assert_eq!(
             next_offset(
-                -4_960,
+                -4_996,
                 OffsetOutcome::QuotaReached {
                     response_after_midnight: true,
                     response_delay_ms: 3_000
