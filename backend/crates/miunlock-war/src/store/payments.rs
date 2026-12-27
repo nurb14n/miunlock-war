@@ -146,11 +146,15 @@ impl Db {
     }
 
     pub async fn set_payment_failed(&self, payment_id: i64) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE payments SET status = 'failed', updated_at_ms = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(payment_id)
-            .execute(self.pool())
-            .await?;
+        // Jangan pernah mundur dari status final (terutama `paid`).
+        sqlx::query(
+            "UPDATE payments SET status = 'failed', updated_at_ms = ?
+             WHERE id = ? AND status NOT IN ('paid', 'refunded', 'expired')",
+        )
+        .bind(now_ms())
+        .bind(payment_id)
+        .execute(self.pool())
+        .await?;
         Ok(())
     }
 
@@ -208,7 +212,11 @@ impl Db {
     /// Terapkan event notifikasi secara idempoten.
     ///
     /// Kredit credit hanya saat transisi ke `paid`, dalam transaksi yang sama
-    /// dengan update status dan pencatatan event.
+    /// dengan update status dan pencatatan event. `paid_amount_idr` adalah
+    /// nominal otoritatif dari Midtrans; bila ada dan berbeda dari snapshot
+    /// baris pembayaran, event ditolak (`amount_mismatch`) tanpa kredit.
+    /// Transisi `paid -> refunded` menarik kembali credit sebesar yang
+    /// pernah diberikan (kunci `payment:{id}:refund`).
     pub async fn apply_payment_event(
         &self,
         order_id: &str,
@@ -216,8 +224,9 @@ impl Db {
         next_status: &str,
         transaction_id: &str,
         raw_callback: &str,
+        paid_amount_idr: Option<i64>,
     ) -> Result<PaymentApply, StoreError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         let payment = sqlx::query_as::<_, Payment>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr,
@@ -237,6 +246,16 @@ impl Db {
 
         if !can_advance(&payment.status, next_status) {
             return Ok(PaymentApply::Ignored { reason: "status" });
+        }
+
+        if next_status == "paid" {
+            if let Some(paid_amount) = paid_amount_idr {
+                if paid_amount != payment.amount_idr {
+                    return Ok(PaymentApply::Ignored {
+                        reason: "amount_mismatch",
+                    });
+                }
+            }
         }
 
         let now = now_ms();
@@ -291,6 +310,22 @@ impl Db {
                 tg_user_id: payment.tg_user_id,
                 credits: payment.credits,
             }
+        } else if next_status == "refunded" && payment.status == "paid" {
+            // Tarik kembali credit yang pernah diberikan untuk pembayaran ini.
+            sqlx::query(
+                "INSERT INTO credit_ledger
+                    (tg_user_id, delta, reason, ref, idempotency_key, created_at_ms)
+                 VALUES (?, ?, 'payment_refund', ?, ?, ?)
+                 ON CONFLICT(idempotency_key) DO NOTHING",
+            )
+            .bind(payment.tg_user_id)
+            .bind(-payment.credits)
+            .bind(order_id)
+            .bind(format!("payment:{}:refund", payment.id))
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            PaymentApply::Updated
         } else {
             PaymentApply::Updated
         };
@@ -311,12 +346,18 @@ impl Db {
     }
 }
 
-/// Status tidak boleh mundur dari status final.
+/// Status tidak boleh mundur dari status final — kecuali `paid -> refunded`
+/// (clawback) dan `expired -> paid` yang tertunda oleh urutan event.
 fn can_advance(current: &str, next: &str) -> bool {
     if current == next {
         return false;
     }
-    !matches!(current, "paid" | "refunded" | "expired")
+    match current {
+        "paid" => next == "refunded",
+        "expired" => next == "paid",
+        "refunded" => false,
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -357,7 +398,7 @@ mod tests {
             .unwrap();
 
         let outcome = db
-            .apply_payment_event("MIW-1", "tx-1", "paid", "tx-1", "{}")
+            .apply_payment_event("MIW-1", "tx-1", "paid", "tx-1", "{}", Some(10_000))
             .await
             .unwrap();
         assert_eq!(
@@ -370,7 +411,7 @@ mod tests {
         assert_eq!(db.balance(user).await.unwrap(), 10);
 
         let duplicate = db
-            .apply_payment_event("MIW-1", "tx-1", "paid", "tx-1", "{}")
+            .apply_payment_event("MIW-1", "tx-1", "paid", "tx-1", "{}", Some(10_000))
             .await
             .unwrap();
         assert_eq!(duplicate, PaymentApply::Ignored { reason: "status" });
@@ -383,7 +424,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expiry_does_not_credit_and_paid_is_terminal() {
+    async fn paid_event_with_mismatched_amount_is_rejected() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+        db.create_payment(user, &pkg, "MIW-3", now_ms() + 60_000)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db.apply_payment_event("MIW-3", "tx-4", "paid", "tx-4", "{}", Some(99_999))
+                .await
+                .unwrap(),
+            PaymentApply::Ignored {
+                reason: "amount_mismatch"
+            }
+        );
+        assert_eq!(db.balance(user).await.unwrap(), 0);
+        let stored = db.payment_by_order_id("MIW-3").await.unwrap().unwrap();
+        assert_eq!(stored.status, "pending");
+    }
+
+    #[tokio::test]
+    async fn paid_then_refunded_claws_back_credit() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+        let payment = db
+            .create_payment(user, &pkg, "MIW-4", now_ms() + 60_000)
+            .await
+            .unwrap();
+
+        let credited = db
+            .apply_payment_event("MIW-4", "tx-5", "paid", "tx-5", "{}", Some(10_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            credited,
+            PaymentApply::Credited {
+                tg_user_id: user,
+                credits: 10
+            }
+        );
+        assert_eq!(db.balance(user).await.unwrap(), 10);
+
+        let clawback = db
+            .apply_payment_event("MIW-4", "tx-6", "refunded", "tx-6", "{}", None)
+            .await
+            .unwrap();
+        assert_eq!(clawback, PaymentApply::Updated);
+        assert_eq!(db.balance(user).await.unwrap(), 0);
+
+        let stored = db.payment_by_order_id("MIW-4").await.unwrap().unwrap();
+        assert_eq!(stored.status, "refunded");
+        let _ = payment;
+
+        // Replay refund harus idempoten: tidak ada clawback kedua.
+        let replay = db
+            .apply_payment_event("MIW-4", "tx-6", "refunded", "tx-6", "{}", None)
+            .await
+            .unwrap();
+        assert_eq!(replay, PaymentApply::Ignored { reason: "status" });
+        assert_eq!(db.balance(user).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn expired_payment_late_paid_credits_once() {
         let db = test_db().await;
         let user = test_user(&db, 42).await;
         let pkg = package(&db).await;
@@ -392,27 +498,31 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            db.apply_payment_event("MIW-2", "tx-2", "expired", "tx-2", "{}")
+            db.apply_payment_event("MIW-2", "tx-2", "expired", "tx-2", "{}", None)
                 .await
                 .unwrap(),
             PaymentApply::Updated
         );
         assert_eq!(db.balance(user).await.unwrap(), 0);
 
+        // Event `paid` yang datang setelah `expired` tetap dikreditkan.
         assert_eq!(
-            db.apply_payment_event("MIW-2", "tx-3", "paid", "tx-3", "{}")
+            db.apply_payment_event("MIW-2", "tx-3", "paid", "tx-3", "{}", Some(10_000))
                 .await
                 .unwrap(),
-            PaymentApply::Ignored { reason: "status" }
+            PaymentApply::Credited {
+                tg_user_id: user,
+                credits: 10
+            }
         );
-        assert_eq!(db.balance(user).await.unwrap(), 0);
+        assert_eq!(db.balance(user).await.unwrap(), 10);
     }
 
     #[tokio::test]
     async fn unknown_order_is_ignored() {
         let db = test_db().await;
         assert_eq!(
-            db.apply_payment_event("NOPE", "tx", "paid", "tx", "{}")
+            db.apply_payment_event("NOPE", "tx", "paid", "tx", "{}", None)
                 .await
                 .unwrap(),
             PaymentApply::Ignored {

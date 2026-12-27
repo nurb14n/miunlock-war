@@ -101,9 +101,10 @@ fn ntp_timestamp(ms: i64) -> (u32, u32) {
     (u32::try_from(secs).unwrap_or(0), frac)
 }
 
-/// Tidur sampai `target`; hanya ±20 ms terakhir yang di-spin.
+/// Tidur sampai `target`; 2 ms terakhir di-spin singkat, sisanya yield ke
+/// runtime agar tidak memblokir thread Tokio pada container 1-core.
 pub async fn sleep_until(target: Instant) {
-    const SPIN_WINDOW: Duration = Duration::from_millis(20);
+    const SPIN_WINDOW: Duration = Duration::from_millis(2);
     loop {
         let now = Instant::now();
         if now >= target {
@@ -113,7 +114,7 @@ pub async fn sleep_until(target: Instant) {
         if remaining > SPIN_WINDOW {
             tokio::time::sleep(remaining - SPIN_WINDOW).await;
         } else {
-            std::hint::spin_loop();
+            tokio::task::yield_now().await;
         }
     }
 }

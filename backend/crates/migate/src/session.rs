@@ -18,6 +18,8 @@ use crate::error::{Error, Result};
 const FORMAT_VERSION: u8 = 1;
 const NONCE_LEN: usize = 12;
 
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Sesi login Xiaomi yang bisa dipakai ulang.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassTokenSession {
@@ -222,7 +224,18 @@ impl SessionStore {
 }
 
 fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // Nama temp unik per panggilan (bukan per file tujuan) agar tulis
+    // konkuren ke `.session`/`.service` akun yang sama tidak bertabrakan.
+    let unique = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let tmp = path.with_extension(format!("tmp-{unique}"));
     {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);

@@ -84,7 +84,12 @@ pub fn check_code_response(code: i64, default_msg: &str) -> String {
 }
 
 fn code_of(value: &Value) -> i64 {
-    value.get("code").and_then(Value::as_i64).unwrap_or(0)
+    // Kode hilang/bukan integer bukan sukses: kembalikan API_ERROR agar
+    // pemanggil fail-closed, bukan jatuh ke cabang sukses.
+    value
+        .get("code")
+        .and_then(Value::as_i64)
+        .unwrap_or(API_ERROR)
 }
 
 fn data_of(value: &Value) -> Value {

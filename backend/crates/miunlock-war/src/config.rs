@@ -49,6 +49,8 @@ pub struct WarConfig {
     pub stop_on_account_error: bool,
     pub max_post_attempts: u32,
     pub retry_delay_ms: u64,
+    /// Jeda khusus setelah kode 5 ("coba lagi dalam satu menit").
+    pub retry_in_a_minute_delay_ms: u64,
     pub warmup_secs: u64,
     pub calibrate_before_secs: u64,
 }
@@ -59,6 +61,7 @@ impl Default for WarConfig {
             stop_on_account_error: true,
             max_post_attempts: 3,
             retry_delay_ms: 500,
+            retry_in_a_minute_delay_ms: 60_000,
             warmup_secs: 10,
             calibrate_before_secs: 60,
         }

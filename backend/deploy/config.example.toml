@@ -11,6 +11,7 @@ credits_per_account_per_war = 1
 stop_on_account_error = true
 max_post_attempts     = 3     # 1 kirim + maks 2 retry, hanya kode transien
 retry_delay_ms        = 500
+retry_in_a_minute_delay_ms = 60000  # setelah kode 5 ("coba lagi dalam satu menit")
 warmup_secs           = 10
 calibrate_before_secs = 60
 

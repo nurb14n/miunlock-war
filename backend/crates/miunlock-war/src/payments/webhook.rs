@@ -6,6 +6,7 @@ use anyhow::Result;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
@@ -31,6 +32,7 @@ struct WebhookState {
 
 /// Jalankan server webhook (biasanya di belakang Caddy/nginx).
 pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
+    // Batasi body agar payload raksasa tidak menekan RAM webhook.
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/paymentNotification", post(notification))
@@ -41,6 +43,7 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
         .route("/v1/war", post(start_war))
         .route("/v1/account/rename", post(rename_account))
         .route("/v1/account/remove", post(remove_account))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(WebhookState { app, bot });
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -60,10 +63,12 @@ async fn notification(State(state): State<WebhookState>, body: Bytes) -> impl In
     if !state.app.midtrans.verify_signature(map) {
         return (StatusCode::FORBIDDEN, "invalid signature");
     }
+    // Signature valid, tetapi kegagalan transien (fetch status/DB) harus
+    // dijawab 5xx agar Midtrans retry; 200 di sini akan menghilangkan event.
     if let Err(error) = process(&state, map).await {
         tracing::error!("webhook Midtrans gagal: {error:#}");
+        return (StatusCode::INTERNAL_SERVER_ERROR, "processing failed");
     }
-    // Signature valid: Midtrans tidak perlu retry walau event diabaikan.
     (StatusCode::OK, "ok")
 }
 
@@ -601,8 +606,8 @@ async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
     }
 
     let Some(remote) = state.app.midtrans.status(&order_id).await else {
-        tracing::error!("midtrans status tidak tersedia; notifikasi diabaikan {order_id}");
-        return Ok(());
+        // Transien: biarkan handler menjawab 5xx agar Midtrans retry.
+        anyhow::bail!("midtrans status tidak tersedia untuk {order_id}");
     };
 
     // Bandingkan body dengan status otoritatif dari Midtrans.
@@ -647,10 +652,18 @@ async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
     let transaction_id = body_string(&effective, "transaction_id");
     let raw = serde_json::to_string(&effective).unwrap_or_default();
 
+    let paid_amount = body_int64_decimal(&effective, "gross_amount");
     let outcome = state
         .app
         .db
-        .apply_payment_event(&order_id, &event, next_status, &transaction_id, &raw)
+        .apply_payment_event(
+            &order_id,
+            &event,
+            next_status,
+            &transaction_id,
+            &raw,
+            paid_amount,
+        )
         .await?;
 
     if let PaymentApply::Credited {
@@ -813,13 +826,8 @@ mod tests {
             .upsert_war_run(account.id, "2026-12-18", 0, 1)
             .await
             .unwrap();
-        db.transition_war_run(
-            run,
-            miunlock_war_core::credit::WarStatus::Scheduled,
-            miunlock_war_core::credit::WarStatus::Reserved,
-        )
-        .await
-        .unwrap();
+        db.grant(user_id, 1, "topup", "", "topup:1").await.unwrap();
+        db.reserve_and_transition(run, user_id, 1).await.unwrap();
 
         let Json(response) = remove_account(
             State(state.clone()),

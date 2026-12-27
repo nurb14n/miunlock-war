@@ -22,11 +22,16 @@ pub fn build_client(proxy_url: Option<&str>) -> Result<reqwest::Client, reqwest:
 /// Sembunyikan kredensial proxy sebelum ditampilkan di chat/log.
 #[must_use]
 pub fn mask_proxy(proxy_url: &str) -> String {
-    let Some((scheme, rest)) = proxy_url.split_once("://") else {
-        return proxy_url.to_string();
-    };
-    match rest.split_once('@') {
-        Some((_, host)) => format!("{scheme}://***@{host}"),
+    // Password bisa mengandung `@`; host adalah bagian setelah `@` terakhir.
+    if let Some((scheme, rest)) = proxy_url.split_once("://") {
+        return match rest.rsplit_once('@') {
+            Some((_, host)) => format!("{scheme}://***@{host}"),
+            None => proxy_url.to_string(),
+        };
+    }
+    // Tanpa skema (reqwest menerima `user:pass@host:port`): tetap mask.
+    match proxy_url.rsplit_once('@') {
+        Some((_, host)) => format!("***@{host}"),
         None => proxy_url.to_string(),
     }
 }

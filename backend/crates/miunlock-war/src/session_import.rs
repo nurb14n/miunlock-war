@@ -91,7 +91,7 @@ pub async fn import_session(
     let user_id = state.db.upsert_user(tg_user_id, "").await?;
 
     let account = if let Some(account_id) = account_id {
-        state.db.account_by_id(account_id).await?
+        state.db.account_by_id_for_user(account_id, user_id).await?
     } else if let Some(account) = state
         .db
         .account_by_xiaomi_user_id(user_id, &session.user_id)

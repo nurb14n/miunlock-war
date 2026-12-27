@@ -46,6 +46,9 @@ pub enum StoreError {
 
     #[error("email sudah terdaftar")]
     EmailTaken,
+
+    #[error("kunci idempotensi sudah dipakai dengan pemilik/nominal berbeda")]
+    IdempotencyMismatch,
 }
 
 impl Db {
@@ -76,6 +79,17 @@ impl Db {
 
     pub(crate) fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Transaksi `BEGIN IMMEDIATE`: ambil write-lock sejak awal.
+    ///
+    /// DEFERRED bawaan sqlx hanya mengambil snapshot baca; dua transaksi
+    /// cek-lalu-tulis konkuren akan gagal dengan `SQLITE_BUSY_SNAPSHOT`
+    /// yang tidak di-retry `busy_timeout`.
+    pub(crate) async fn begin_immediate(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+        self.pool.begin_with("BEGIN IMMEDIATE").await
     }
 }
 

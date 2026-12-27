@@ -40,10 +40,15 @@ impl Db {
         .execute(self.pool())
         .await?;
 
-        let id = sqlx::query_scalar("SELECT id FROM credit_ledger WHERE idempotency_key = ?")
-            .bind(idempotency_key)
-            .fetch_one(self.pool())
-            .await?;
+        let (id, owner, delta) = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT id, tg_user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
+        )
+        .bind(idempotency_key)
+        .fetch_one(self.pool())
+        .await?;
+        if owner != tg_user_id || delta != credits {
+            return Err(StoreError::IdempotencyMismatch);
+        }
         Ok(id)
     }
 
@@ -61,15 +66,21 @@ impl Db {
             return Err(StoreError::InvalidAmount);
         }
 
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
-        if let Some(id) =
-            sqlx::query_scalar::<_, i64>("SELECT id FROM credit_ledger WHERE idempotency_key = ?")
-                .bind(idempotency_key)
-                .fetch_optional(&mut *tx)
-                .await?
+        if let Some((id, owner, delta)) = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT id, tg_user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
+        )
+        .bind(idempotency_key)
+        .fetch_optional(&mut *tx)
+        .await?
         {
             tx.commit().await?;
+            // Replay kunci yang sama dengan pemilik/nominal berbeda bukan
+            // hold yang bisa dipakai ulang; tolak daripada terhitung sukses.
+            if owner != tg_user_id || delta != -credits {
+                return Err(StoreError::IdempotencyMismatch);
+            }
             return Ok(id);
         }
 

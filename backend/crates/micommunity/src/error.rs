@@ -14,4 +14,15 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
+impl Error {
+    /// Error koneksi sebelum request terkirim (connect/DNS/proxy), aman diulang.
+    #[must_use]
+    pub fn is_pre_send(&self) -> bool {
+        match self {
+            Self::Http(error) => error.is_connect(),
+            Self::Status(_) | Self::Json(_) => false,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

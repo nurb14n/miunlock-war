@@ -89,10 +89,7 @@ impl WarOutcome {
 
 struct WarContext<'a> {
     account: &'a Account,
-    user_id: i64,
     run_id: i64,
-    war_date: &'a str,
-    credits: i64,
 }
 
 /// Jalankan war yang sudah berstatus `reserved`.
@@ -103,22 +100,11 @@ struct WarContext<'a> {
 pub async fn execute(
     state: &AppState,
     account: &Account,
-    user_id: i64,
     run_id: i64,
     midnight_ms: i64,
     war_date: &str,
-    credits: i64,
 ) -> Result<WarOutcome> {
-    let result = execute_inner(
-        state,
-        account,
-        user_id,
-        run_id,
-        midnight_ms,
-        war_date,
-        credits,
-    )
-    .await;
+    let result = execute_inner(state, account, run_id, midnight_ms).await;
 
     if result.is_err() {
         if let Ok(Some(run)) = state.db.war_run(account.id, war_date).await {
@@ -129,9 +115,8 @@ pub async fn execute(
                 );
                 let _ = state
                     .db
-                    .record_war_result(run_id, WarStatus::Reserved, WarStatus::Failed, None, None)
+                    .settle_war_run(run_id, WarStatus::Reserved, WarStatus::Failed, None, None)
                     .await;
-                let _ = refund(state, user_id, run_id, war_date, credits).await;
             }
         }
     }
@@ -142,11 +127,8 @@ pub async fn execute(
 async fn execute_inner(
     state: &AppState,
     account: &Account,
-    user_id: i64,
     run_id: i64,
     midnight_ms: i64,
-    war_date: &str,
-    credits: i64,
 ) -> Result<WarOutcome> {
     let config = &state.config;
     let account_key = account.id.to_string();
@@ -181,8 +163,16 @@ async fn execute_inner(
     let calibrate_before_ms = i64::try_from(config.war.calibrate_before_secs).unwrap_or(60) * 1000;
     clock::sleep_until(instant_at(midnight_ms - calibrate_before_ms)).await;
 
+    // Ukur ulang NTP di dekat waktu kirim agar koreksi jam tidak basi.
+    let clock = match clock::measure_ntp(&config.timing.ntp_server).await {
+        Some(sample) if sample.round_trip_ms <= 1_000 => clock::Clock::new(sample.offset_ms),
+        _ => clock,
+    };
     let samples = usize::try_from(config.timing.calibration_samples).unwrap_or(7);
-    let one_way_ms = calibrate::measure_one_way(samples).await.unwrap_or(0);
+    let one_way_ms = match calibrate::measure_one_way_via(samples, Some(&client)).await {
+        Some(value) => value,
+        None => calibrate::measure_one_way(samples).await.unwrap_or(0),
+    };
     let mut offset_ms = account.send_offset_ms;
     let lead_ms = one_way_ms.saturating_add(config.timing.safety_margin_ms);
     let send_target_ms = target_send_ms(midnight_ms, lead_ms, offset_ms);
@@ -202,7 +192,7 @@ async fn execute_inner(
         };
         state
             .db
-            .record_war_result(
+            .settle_war_run(
                 run_id,
                 WarStatus::Reserved,
                 WarStatus::Failed,
@@ -210,7 +200,6 @@ async fn execute_inner(
                 Some(status.code),
             )
             .await?;
-        refund(state, user_id, run_id, war_date, credits).await?;
         return Ok(WarOutcome::new(
             account,
             WarStatus::Failed,
@@ -229,6 +218,16 @@ async fn execute_inner(
 
     clock::sleep_until(instant_at(send_target_ms)).await;
 
+    // Catat `sent` SEBELUM POST pertama: bila proses mati di tengah request,
+    // rekonsiliasi memperlakukannya sebagai mungkin-sudah-terkirim, bukan
+    // belum-pernah-kirim yang langsung di-refund.
+    let first_sent_at = clock.now_ms();
+    let first_est_arrival = first_sent_at.saturating_add(one_way_ms);
+    state
+        .db
+        .mark_war_sent(run_id, first_sent_at, first_est_arrival)
+        .await?;
+
     let max_attempts = config.war.max_post_attempts.max(1);
     let mut attempts = 0;
     let (response, sent_at_ms) = loop {
@@ -238,31 +237,32 @@ async fn execute_inner(
             Ok(value) => {
                 let parsed = parsers::apply(&value);
                 if matches!(parsed.code, 4..=6) && attempts < max_attempts {
-                    tokio::time::sleep(Duration::from_millis(config.war.retry_delay_ms)).await;
+                    let delay_ms = if parsed.code == 5 {
+                        config.war.retry_in_a_minute_delay_ms
+                    } else {
+                        config.war.retry_delay_ms
+                    };
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     continue;
                 }
                 break (Some(value), sent_at);
             }
             Err(error) => {
                 tracing::warn!("apply akun {} gagal: {error}", account.id);
+                // Gagal connect/proxy/DNS: request belum terkirim, aman diulang.
+                // Timeout di tengah jalan tidak diulang agar tidak dobel.
+                if error.is_pre_send() && attempts < max_attempts {
+                    tokio::time::sleep(Duration::from_millis(config.war.retry_delay_ms)).await;
+                    continue;
+                }
                 break (None, sent_at);
             }
         }
     };
 
     let est_arrival_ms = sent_at_ms.saturating_add(one_way_ms);
-    state
-        .db
-        .mark_war_sent(run_id, sent_at_ms, est_arrival_ms)
-        .await?;
 
-    let context = WarContext {
-        account,
-        user_id,
-        run_id,
-        war_date,
-        credits,
-    };
+    let context = WarContext { account, run_id };
 
     let Some(value) = response else {
         state
@@ -312,7 +312,7 @@ async fn execute_inner(
         ApplyResult::Success => {
             state
                 .db
-                .record_war_result(
+                .settle_war_run(
                     run_id,
                     WarStatus::Sent,
                     WarStatus::Success,
@@ -357,7 +357,7 @@ async fn execute_inner(
         _ => {
             state
                 .db
-                .record_war_result(
+                .settle_war_run(
                     run_id,
                     WarStatus::Sent,
                     WarStatus::Failed,
@@ -365,7 +365,6 @@ async fn execute_inner(
                     Some(parsed.code),
                 )
                 .await?;
-            refund(state, user_id, run_id, war_date, credits).await?;
 
             let mut message = parsed.message;
             // Tanpa timestamp server tidak ada bukti arah geseran; biarkan offset.
@@ -406,15 +405,28 @@ async fn handle_unknown(
     est_arrival_ms: i64,
     note: &str,
 ) -> Result<WarOutcome> {
-    let granted = matches!(
-        client.state().await,
-        Ok(status) if status.code == state_code::GRANTED
-    );
+    // Bedakan "cek gagal" dari "eksplisit belum diberikan": error transport
+    // tidak boleh diperlakukan sebagai bukti belum granted.
+    let checked = client.state().await;
+    let granted = matches!(&checked, Ok(status) if status.code == state_code::GRANTED);
+    let state_check_failed = checked.is_err();
 
-    let outcome = if granted {
+    let outcome = if state_check_failed {
+        // Hasil belum pasti dan status tidak bisa dicek: tahan credit,
+        // biarkan rekonsiliasi startup yang memutuskan nanti.
+        WarOutcome::new(
+            context.account,
+            WarStatus::Unknown,
+            WarReason::Unknown,
+            format!(
+                "Hasil tidak jelas ({note}) dan status belum bisa dicek; credit ditahan sampai rekonsiliasi."
+            ),
+            offset_ms,
+        )
+    } else if granted {
         state
             .db
-            .record_war_result(
+            .settle_war_run(
                 context.run_id,
                 WarStatus::Unknown,
                 WarStatus::Success,
@@ -441,7 +453,7 @@ async fn handle_unknown(
             UnknownRefundPolicy::Reconcile | UnknownRefundPolicy::Refund => {
                 state
                     .db
-                    .record_war_result(
+                    .settle_war_run(
                         context.run_id,
                         WarStatus::Unknown,
                         WarStatus::Failed,
@@ -449,14 +461,6 @@ async fn handle_unknown(
                         None,
                     )
                     .await?;
-                refund(
-                    state,
-                    context.user_id,
-                    context.run_id,
-                    context.war_date,
-                    context.credits,
-                )
-                .await?;
                 WarOutcome::new(
                     context.account,
                     WarStatus::Failed,
@@ -474,27 +478,6 @@ async fn handle_unknown(
     outcome.sent_at_ms = Some(sent_at_ms);
     outcome.est_arrival_ms = Some(est_arrival_ms);
     Ok(outcome)
-}
-
-pub(super) async fn refund(
-    state: &AppState,
-    user_id: i64,
-    run_id: i64,
-    war_date: &str,
-    credits: i64,
-) -> Result<()> {
-    let reference = format!("war:{run_id}:{war_date}");
-    state
-        .db
-        .grant(
-            user_id,
-            credits,
-            "war_refund",
-            &reference,
-            &format!("war:{run_id}:refund"),
-        )
-        .await?;
-    Ok(())
 }
 
 pub(super) fn headers(session: &PassTokenSession, token: &str) -> Result<HeaderMap> {
@@ -541,8 +524,6 @@ mod tests {
 
     #[tokio::test]
     async fn missing_session_fails_run_and_refunds_credit() {
-        use miunlock_war_core::credit::WarStatus;
-
         use crate::state::test_support::TempDir;
 
         let db = crate::store::test_db().await;
@@ -553,16 +534,12 @@ mod tests {
             .await
             .unwrap();
         db.grant(user, 1, "topup", "", "topup:1").await.unwrap();
-        let hold_key = format!("war:{run}:hold");
-        db.reserve(user, 1, &hold_key).await.unwrap();
-        db.transition_war_run(run, WarStatus::Scheduled, WarStatus::Reserved)
-            .await
-            .unwrap();
+        db.reserve_and_transition(run, user, 1).await.unwrap();
         let account = db.account_by_id(account_id).await.unwrap().unwrap();
 
         let temp = TempDir::new();
         let state = AppState::for_test(db.clone(), temp.path());
-        let result = execute(&state, &account, user, run, 0, "2026-12-16", 1).await;
+        let result = execute(&state, &account, run, 0, "2026-12-16").await;
 
         assert!(result.is_err());
         assert_eq!(db.balance(user).await.unwrap(), 1);

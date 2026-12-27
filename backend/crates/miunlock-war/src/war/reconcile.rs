@@ -78,9 +78,8 @@ async fn settle_failed(state: &AppState, run: &OpenWarRun, bot: Option<&Bot>) ->
     let from = status_of(run)?;
     state
         .db
-        .record_war_result(run.id, from, WarStatus::Failed, None, None)
+        .settle_war_run(run.id, from, WarStatus::Failed, None, None)
         .await?;
-    runner::refund(state, run.tg_user_id, run.id, &run.war_date, run.credits).await?;
     let reason = if from == WarStatus::Reserved {
         "War dibatalkan; credit dikembalikan."
     } else {
@@ -94,7 +93,7 @@ async fn settle_success(state: &AppState, run: &OpenWarRun, bot: Option<&Bot>) -
     let from = status_of(run)?;
     state
         .db
-        .record_war_result(run.id, from, WarStatus::Success, None, None)
+        .settle_war_run(run.id, from, WarStatus::Success, None, None)
         .await?;
     notify_channel(
         state,
@@ -154,8 +153,6 @@ async fn check_granted(state: &AppState, run: &OpenWarRun) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use miunlock_war_core::credit::WarStatus;
-
     use super::*;
     use crate::state::test_support::TempDir;
 
@@ -169,12 +166,7 @@ mod tests {
             .await
             .unwrap();
         db.grant(user, 1, "topup", "", "topup:1").await.unwrap();
-        db.reserve(user, 1, &format!("war:{run}:hold"))
-            .await
-            .unwrap();
-        db.transition_war_run(run, WarStatus::Scheduled, WarStatus::Reserved)
-            .await
-            .unwrap();
+        db.reserve_and_transition(run, user, 1).await.unwrap();
 
         let temp = TempDir::new();
         let state = AppState::for_test(db.clone(), temp.path());

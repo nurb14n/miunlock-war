@@ -135,11 +135,9 @@ async fn schedule_at(
         .upsert_war_run(account.id, war_date, account.send_offset_ms, credits)
         .await?;
 
-    let hold_key = format!("war:{run_id}:hold");
-    state.db.reserve(user_id, credits, &hold_key).await?;
     state
         .db
-        .transition_war_run(run_id, WarStatus::Scheduled, WarStatus::Reserved)
+        .reserve_and_transition(run_id, user_id, credits)
         .await?;
 
     // Konfirmasi ke channel publik bahwa war sudah masuk antrean.
@@ -163,16 +161,8 @@ async fn schedule_at(
     let task_account = account.clone();
     let task_date = war_date.to_string();
     tokio::spawn(async move {
-        let result = runner::execute(
-            &task_state,
-            &task_account,
-            user_id,
-            run_id,
-            midnight_ms,
-            &task_date,
-            credits,
-        )
-        .await;
+        let result =
+            runner::execute(&task_state, &task_account, run_id, midnight_ms, &task_date).await;
 
         match &result {
             Ok(outcome) => {
