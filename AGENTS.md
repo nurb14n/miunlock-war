@@ -2,7 +2,7 @@
 
 ## Repo shape
 - Dua bagian utama: `android/` (APK Android Kotlin) dan `backend/` (server Rust). Workspace Rust ada di `backend/` (`Cargo.toml`, `resolver = "3"`, edition 2024) dengan crate di `backend/crates/`: `micommunity` (client/parser API Mi Community), `migate` (auth Xiaomi + session store terenkripsi), `miunlock-war-core` (domain murni), `miunlock-war` (binary + config).
-- `miapply/` dan `micommunity/` (Python) adalah implementasi lama yang dipertahankan sebagai referensi; target aktif adalah rewrite Rust. Jangan menambah fitur ke paket Python kecuali diminta.
+- Paket Python lama (`miapply/`, `micommunity/` di root) sudah dihapus; yang aktif hanya crate Rust di `backend/crates/`.
 - `origin` adalah fork `nurb14n/miunlock-war`; `upstream` adalah `MiForge/MiCommunityTool`. Push ke `origin`, jangan ke `upstream`.
 - `android/` adalah APK client "Miunlock War" (Kotlin + Jetpack Compose Material 3) untuk login akun Mi langsung di perangkat, login akun klien (email/password), dan mengirim sesi + service token ke server lewat API bearer token.
 

@@ -2,7 +2,7 @@
 
 Aplikasi Android + backend Rust untuk mengikuti "war" permohonan unlock bootloader Xiaomi di Mi Community: login akun Mi di perangkat, kirim sesi ke server, lalu jadwalkan permohonan tepat saat kuota harian reset (00:00 GMT+8 / 23:00 WIB).
 
-Repo ini adalah rewrite aktif dari [MiCommunityTool](https://github.com/MiForge/MiCommunityTool) (upstream); paket Python lama disimpan sebagai referensi.
+Repo ini adalah rewrite aktif dari [MiCommunityTool](https://github.com/MiForge/MiCommunityTool) (upstream).
 
 ## Komponen
 
@@ -14,8 +14,6 @@ Repo ini adalah rewrite aktif dari [MiCommunityTool](https://github.com/MiForge/
   - `micommunity` - client/parser API Mi Community.
   - `migate` - auth Xiaomi dan penyimpanan sesi terenkripsi.
 - **`scripts/`** - `release-local.sh` untuk build dan menerbitkan APK release ke GitHub Releases.
-- **`miapply/`**, **`micommunity/`** - paket Python lama, dipertahankan sebagai referensi:
-  [CLI](./miapply/README.md) · [library](./micommunity/README.md).
 
 ## Build & jalankan
 
