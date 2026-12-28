@@ -1093,49 +1093,15 @@ private fun DashboardCard(controller: LoginController) {
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
                     )
-                    invoice.qrPayload?.let { payload ->
-                        val qrBitmap by produceState<Bitmap?>(initialValue = null, payload) {
-                            value = qrisAndroidBitmap(payload)
-                        }
-                        var savedNote by remember(payload) { mutableStateOf<String?>(null) }
-                        val bmp = qrBitmap
-                        if (bmp != null) {
-                            Text(
-                                "Pindai QRIS ini \u2014 nominal sudah terisi:",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center,
+                    var payMethod by remember(invoice.invoiceId) { mutableStateOf<String?>(null) }
+                    when (payMethod) {
+                        "shopeepay" -> {
+                            TextButton(
+                                onClick = { payMethod = null },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
                             ) {
-                                Surface(color = Color.White, shape = MaterialTheme.shapes.medium) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "QRIS pembayaran",
-                                        modifier = Modifier
-                                            .padding(12.dp)
-                                            .size(220.dp),
-                                    )
-                                }
+                                Text("< Ganti metode")
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    savedNote = saveQrisToGallery(context, bmp, invoice.invoiceId, "dinamis")
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Unduh QRIS")
-                            }
-                            savedNote?.let { note ->
-                                Text(
-                                    note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
                     invoice.staticQrPayload?.let { payload ->
                         val staticBitmap by produceState<Bitmap?>(initialValue = null, payload) {
                             value = qrisAndroidBitmap(payload)
@@ -1143,7 +1109,6 @@ private fun DashboardCard(controller: LoginController) {
                         var savedStaticNote by remember(payload) { mutableStateOf<String?>(null) }
                         val staticBmp = staticBitmap
                         if (staticBmp != null) {
-                            HorizontalDivider()
                             Text(
                                 "QR Statis \u2014 untuk aplikasi ShopeePay:",
                                 fontWeight = FontWeight.SemiBold,
@@ -1190,15 +1155,95 @@ private fun DashboardCard(controller: LoginController) {
                             }
                         }
                     }
-                    Text(
-                        "QR dinamis di atas untuk ewallet/bank apa pun kecuali ShopeePay " +
-                            "(nominal sudah terisi). Untuk aplikasi ShopeePay gunakan QR " +
-                            "statis dan masukkan nominal di atas manual. Credit masuk " +
-                            "otomatis setelah pembayaran terdeteksi (maks \u00b115 detik " +
-                            "setelah dibayar), tanpa perlu konfirmasi admin.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                        }
+                        "lainnya" -> {
+                            TextButton(
+                                onClick = { payMethod = null },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            ) {
+                                Text("< Ganti metode")
+                            }
+                    invoice.qrPayload?.let { payload ->
+                        val qrBitmap by produceState<Bitmap?>(initialValue = null, payload) {
+                            value = qrisAndroidBitmap(payload)
+                        }
+                        var savedNote by remember(payload) { mutableStateOf<String?>(null) }
+                        val bmp = qrBitmap
+                        if (bmp != null) {
+                            Text(
+                                "Pindai QRIS ini \u2014 nominal sudah terisi:",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(color = Color.White, shape = MaterialTheme.shapes.medium) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "QRIS pembayaran",
+                                        modifier = Modifier
+                                            .padding(12.dp)
+                                            .size(220.dp),
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    savedNote = saveQrisToGallery(context, bmp, invoice.invoiceId, "dinamis")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Unduh QRIS")
+                            }
+                            savedNote?.let { note ->
+                                Text(
+                                    note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                        }
+                        else -> {
+                            Text(
+                                "Pilih metode pembayaran:",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Button(
+                                onClick = { payMethod = "shopeepay" },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Bayar dengan ShopeePay")
+                            }
+                            Text(
+                                "QR statis \u2014 nominal dimasukkan manual di aplikasi ShopeePay.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = { payMethod = "lainnya" },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Bank / E-Wallet Lain")
+                            }
+                            Text(
+                                "QR dinamis \u2014 nominal sudah terisi " +
+                                    "(DANA, OVO, GoPay, SeaBank, m-banking).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Credit masuk otomatis setelah pembayaran terdeteksi " +
+                                    "(maks \u00b115 detik setelah dibayar), tanpa perlu " +
+                                    "konfirmasi admin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (state.watchingPayment) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(
