@@ -10,8 +10,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +58,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -80,11 +84,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
@@ -112,6 +120,7 @@ fun MiWarApp(controller: LoginController) {
     val bringIntoView = remember { BringIntoViewRequester() }
     var confirmLogout by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
     val busy = state.loading || state.dashboardLoading
 
     LaunchedEffect(Unit) { controller.restore(context) }
@@ -173,7 +182,10 @@ fun MiWarApp(controller: LoginController) {
                             tabs.forEachIndexed { index, label ->
                                 SegmentedButton(
                                     selected = selectedTab == index,
-                                    onClick = { selectedTab = index },
+                                    onClick = {
+                                        selectedTab = index
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
                                     shape = SegmentedButtonDefaults.itemShape(
                                         index = index,
                                         count = tabs.size,
@@ -204,6 +216,14 @@ fun MiWarApp(controller: LoginController) {
                     .padding(padding)
                     .imePadding(),
             ) {
+              PullToRefreshBox(
+                isRefreshing = state.dashboardLoading,
+                onRefresh = {
+                    controller.refreshDashboard()
+                    controller.refreshPackages()
+                },
+                modifier = Modifier.fillMaxSize(),
+              ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -243,7 +263,12 @@ fun MiWarApp(controller: LoginController) {
                                 AuthCard(controller)
                             }
                             else -> {
-                                when (selectedTab) {
+                                Crossfade(
+                                    targetState = selectedTab,
+                                    animationSpec = tween(220),
+                                    label = "tabContent",
+                                ) { tab ->
+                                    when (tab) {
                                     1 -> {
                                         if (state.sessions.isNotEmpty()) {
                                             MiAccountsCard(controller)
@@ -257,13 +282,15 @@ fun MiWarApp(controller: LoginController) {
                                     }
                                     2 -> BuyCreditCard(controller)
                                     else -> DashboardCard(controller)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+              }
                 // Indikator melayang di tepi atas agar konten tidak meloncat.
-                if (busy) {
+                if (state.loading) {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -325,6 +352,23 @@ private fun AppTopBar(
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.background,
         ),
+        navigationIcon = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(start = 12.dp).size(36.dp),
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        (state.email.firstOrNull() ?: 'M').uppercase(),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        },
         title = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -332,7 +376,7 @@ private fun AppTopBar(
             ) {
                 Text(
                     "Miunlock War",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
@@ -498,6 +542,7 @@ private fun BrandHero() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AuthCard(controller: LoginController) {
     val state = controller.state
@@ -567,18 +612,23 @@ private fun AuthCard(controller: LoginController) {
                 loadingText = if (state.registerMode) "Mendaftar..." else "Memproses...",
             )
         }
-        TextButton(
-            onClick = { controller.toggleAuthMode() },
-            enabled = !state.loading,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                if (state.registerMode) {
-                    "Sudah punya akun? Masuk"
-                } else {
-                    "Belum punya akun? Daftar"
-                },
-            )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = !state.registerMode,
+                onClick = { if (state.registerMode) controller.toggleAuthMode() },
+                enabled = !state.loading,
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            ) {
+                Text("Masuk")
+            }
+            SegmentedButton(
+                selected = state.registerMode,
+                onClick = { if (!state.registerMode) controller.toggleAuthMode() },
+                enabled = !state.loading,
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            ) {
+                Text("Daftar")
+            }
         }
     }
 }
@@ -906,19 +956,21 @@ private fun DashboardCard(controller: LoginController) {
             }
         }
         if (state.accounts.isEmpty()) {
-            InfoNote(
-                when {
-                    !state.dashboardLoaded && state.dashboardLoading -> {
-                        "Memuat daftar akun..."
-                    }
-                    !state.dashboardLoaded -> {
-                        "Data akun belum dimuat. Tekan Muat ulang di atas."
-                    }
-                    else -> {
-                        "Belum ada akun Mi terhubung. Tambahkan dari tab Akun Mi."
-                    }
-                },
-            )
+            when {
+                !state.dashboardLoaded && state.dashboardLoading -> {
+                    InfoNote("Memuat daftar akun...")
+                }
+                !state.dashboardLoaded -> {
+                    InfoNote("Data akun belum dimuat. Tekan Muat ulang di atas.")
+                }
+                else -> {
+                    EmptyState(
+                        symbol = "+",
+                        title = "Belum ada akun Mi",
+                        message = "Tambahkan akun dari tab Akun Mi, lalu kirim sesinya ke server.",
+                    )
+                }
+            }
         } else {
             state.accounts.forEachIndexed { index, account ->
                 if (index > 0) HorizontalDivider()
@@ -1057,6 +1109,7 @@ private fun BuyCreditCard(controller: LoginController) {
     val context = LocalContext.current
     val state = controller.state
     val busy = state.loading || state.dashboardLoading
+    val haptic = LocalHapticFeedback.current
 
     AppCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1073,10 +1126,15 @@ private fun BuyCreditCard(controller: LoginController) {
             )
             when {
                 state.packagesLoading && state.packages.isEmpty() -> {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     InfoNote("Memuat paket...")
                 }
                 state.packages.isEmpty() -> {
-                    InfoNote("Belum ada paket aktif. Hubungi admin.")
+                    EmptyState(
+                        symbol = "Rp",
+                        title = "Belum ada paket aktif",
+                        message = "Hubungi admin untuk menambah paket credit.",
+                    )
                 }
                 else -> {
                     state.packages.forEach { pkg ->
@@ -1088,15 +1146,34 @@ private fun BuyCreditCard(controller: LoginController) {
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text(pkg.name, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${pkg.credits} credit \u00b7 ${formatRupiah(pkg.priceIdr)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    pkg.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        "${pkg.credits} credit",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        formatRupiah(pkg.priceIdr),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                             Button(
-                                onClick = { controller.buyPackage(pkg) },
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    controller.buyPackage(pkg)
+                                },
                                 enabled = !busy && state.buyingPackageId == null,
                             ) {
                                 Text(
@@ -1388,6 +1465,45 @@ private fun formatRupiah(value: Long): String {
 }
 
 @Composable
+private fun EmptyState(symbol: String, title: String, message: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(56.dp),
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    symbol,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
 private fun BalancePanel(
     credits: Long,
     loaded: Boolean,
@@ -1395,15 +1511,22 @@ private fun BalancePanel(
     enabled: Boolean,
     onRefresh: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primaryContainer,
+                        MaterialTheme.colorScheme.tertiaryContainer,
+                    ),
+                ),
+            ),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1432,7 +1555,7 @@ private fun BalancePanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (loaded) "$credits" else "—",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (loaded) {
@@ -1472,6 +1595,21 @@ private fun AccountRow(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        account.label.trim().firstOrNull()?.uppercase() ?: "?",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1523,6 +1661,7 @@ private fun AccountRow(
         account.lastMessage?.takeIf { it.isNotBlank() }?.let { message ->
             InfoNote(message, maxLines = 4)
         }
+        HorizontalDivider()
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
