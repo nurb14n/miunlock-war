@@ -41,6 +41,7 @@ data class PendingInvoiceUi(
     val amountIdr: Long,
     val creditsBefore: Long,
     val qrPayload: String? = null,
+    val staticQrPayload: String? = null,
 )
 
 data class LoginUiState(
@@ -269,6 +270,8 @@ class LoginController(private val scope: CoroutineScope) {
                     amountIdr = amount,
                     creditsBefore = creditsBefore,
                     qrPayload = result.optString("qr_payload")
+                        .takeIf { it.isNotEmpty() },
+                    staticQrPayload = result.optString("static_qr_payload")
                         .takeIf { it.isNotEmpty() },
                 )
                 state = state.copy(

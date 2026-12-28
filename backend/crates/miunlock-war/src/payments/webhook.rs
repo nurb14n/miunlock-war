@@ -584,6 +584,7 @@ struct ShopeePayResponse {
     amount_idr: Option<i64>,
     credits: Option<i64>,
     qr_payload: Option<String>,
+    static_qr_payload: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -664,6 +665,7 @@ async fn create_shopeepay_invoice(
                 amount_idr: None,
                 credits: None,
                 qr_payload: None,
+                static_qr_payload: None,
                 message: "Login diperlukan.".to_string(),
             });
         }
@@ -674,6 +676,7 @@ async fn create_shopeepay_invoice(
                 amount_idr: None,
                 credits: None,
                 qr_payload: None,
+                static_qr_payload: None,
                 message,
             });
         }
@@ -693,6 +696,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
+            static_qr_payload: None,
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
@@ -703,6 +707,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
+            static_qr_payload: None,
             message: "Paket tidak aktif.".to_string(),
         });
     }
@@ -715,19 +720,20 @@ async fn create_shopeepay_invoice(
         .await
     {
         Ok(invoice) => {
-            // QR dinamis bernominal dari payload statis yang dikonfigurasi.
-            let qr_payload = {
+            // QR dinamis bernominal dari payload statis yang dikonfigurasi,
+            // plus payload statis aslinya untuk pembayar lewat aplikasi
+            // ShopeePay (QR dinamis hasil konversi manual ditolak ShopeePay
+            // dengan "pesanan telah kadaluarsa" karena tidak terdaftar).
+            let (qr_payload, static_qr_payload) = {
                 let raw = state.app.config.payments.qris_static_payload.trim();
                 if raw.is_empty() {
-                    None
+                    (None, None)
                 } else {
                     match crate::payments::qris::to_dynamic(raw, invoice.amount_idr) {
-                        Ok(payload) => Some(payload),
+                        Ok(payload) => (Some(payload), Some(raw.to_string())),
                         Err(error) => {
-                            tracing::warn!(
-                                "payload QRIS statis tidak valid, QR dinamis dilewati: {error}"
-                            );
-                            None
+                            tracing::warn!("payload QRIS statis tidak valid, QR dilewati: {error}");
+                            (None, None)
                         }
                     }
                 }
@@ -738,6 +744,7 @@ async fn create_shopeepay_invoice(
                 amount_idr: Some(invoice.amount_idr),
                 credits: Some(invoice.credits),
                 qr_payload,
+                static_qr_payload,
                 message: format!(
                     "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
                     invoice.id, package.name, invoice.amount_idr
@@ -750,6 +757,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
+            static_qr_payload: None,
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }
@@ -900,6 +908,43 @@ mod tests {
         let Json(denied) = list_client_packages(State(state), HeaderMap::new()).await;
         assert!(!denied.ok);
         assert!(denied.packages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invoice_carries_dynamic_and_static_qr_payloads() {
+        const STATIC: &str = "00020101021126440014ID.CO.QRIS.WWW0115ID10200240000000303UMI5204549953033605802ID5912TOKO DEMO QR6010JAKARTA UT61059999963045380";
+        let (db, _user_id, token, mut state, _temp) = client_fixture("utama").await;
+        let package_id = db.add_credit_package("1-Credit", 1, 30_000).await.unwrap();
+
+        // Pasang payload statis pada config state pengujian.
+        let mut config = (*state.app.config).clone();
+        config.payments.qris_static_payload = STATIC.to_string();
+        state.app = Arc::new(AppState {
+            db: state.app.db.clone(),
+            config: Arc::new(config),
+            sessions: state.app.sessions.clone(),
+            pairings: state.app.pairings.clone(),
+            shopeepay: state.app.shopeepay.clone(),
+        });
+
+        let Json(response) = create_shopeepay_invoice(
+            State(state),
+            auth_headers(&token),
+            Json(ShopeePayRequest { package_id }),
+        )
+        .await;
+        assert!(response.ok, "{}", response.message);
+        let amount = response.amount_idr.expect("amount terisi");
+        let dynamic = response.qr_payload.expect("QR dinamis terisi");
+        assert!(
+            dynamic.contains("010212"),
+            "tag 01 harus dinamis: {dynamic}"
+        );
+        assert!(
+            dynamic.contains(&format!("54{:02}{amount}", amount.to_string().len())),
+            "tag 54 harus berisi nominal invoice: {dynamic}"
+        );
+        assert_eq!(response.static_qr_payload.as_deref(), Some(STATIC));
     }
 
     #[tokio::test]

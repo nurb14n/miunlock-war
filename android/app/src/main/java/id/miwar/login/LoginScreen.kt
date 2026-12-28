@@ -1074,7 +1074,10 @@ private fun DashboardCard(controller: LoginController) {
             shape = MaterialTheme.shapes.extraLarge,
             title = { Text("Bayar Invoice") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         "Paket ${invoice.packageName} (+${invoice.credits} credit)",
                         fontWeight = FontWeight.SemiBold,
@@ -1118,7 +1121,7 @@ private fun DashboardCard(controller: LoginController) {
                             }
                             OutlinedButton(
                                 onClick = {
-                                    savedNote = saveQrisToGallery(context, bmp, invoice.invoiceId)
+                                    savedNote = saveQrisToGallery(context, bmp, invoice.invoiceId, "dinamis")
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -1133,14 +1136,66 @@ private fun DashboardCard(controller: LoginController) {
                             }
                         }
                     }
+                    invoice.staticQrPayload?.let { payload ->
+                        val staticBitmap by produceState<Bitmap?>(initialValue = null, payload) {
+                            value = qrisAndroidBitmap(payload)
+                        }
+                        var savedStaticNote by remember(payload) { mutableStateOf<String?>(null) }
+                        val staticBmp = staticBitmap
+                        if (staticBmp != null) {
+                            HorizontalDivider()
+                            Text(
+                                "QR Statis \u2014 untuk aplikasi ShopeePay:",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Pindai QR ini dari aplikasi ShopeePay, lalu masukkan " +
+                                    "nominal di atas secara manual.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(color = Color.White, shape = MaterialTheme.shapes.medium) {
+                                    Image(
+                                        bitmap = staticBmp.asImageBitmap(),
+                                        contentDescription = "QRIS statis pembayaran",
+                                        modifier = Modifier
+                                            .padding(12.dp)
+                                            .size(220.dp),
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    savedStaticNote = saveQrisToGallery(
+                                        context,
+                                        staticBmp,
+                                        invoice.invoiceId,
+                                        "statis",
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Unduh QRIS Statis")
+                            }
+                            savedStaticNote?.let { note ->
+                                Text(
+                                    note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        "Pindai QRIS ini dari ewallet/bank apa pun (DANA, OVO, GoPay, " +
-                            "SeaBank, m-banking) \u2014 nominal sudah terisi, tidak perlu " +
-                            "diketik. Catatan: membayar lewat aplikasi ShopeePay bisa " +
-                            "ditolak dengan pesan \u2018pesanan telah kadaluarsa\u2019; gunakan " +
-                            "aplikasi lain. Credit masuk otomatis setelah pembayaran " +
-                            "terdeteksi (maks \u00b115 detik setelah dibayar), tanpa perlu " +
-                            "konfirmasi admin.",
+                        "QR dinamis di atas untuk ewallet/bank apa pun kecuali ShopeePay " +
+                            "(nominal sudah terisi). Untuk aplikasi ShopeePay gunakan QR " +
+                            "statis dan masukkan nominal di atas manual. Credit masuk " +
+                            "otomatis setelah pembayaran terdeteksi (maks \u00b115 detik " +
+                            "setelah dibayar), tanpa perlu konfirmasi admin.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1182,8 +1237,13 @@ private fun qrisAndroidBitmap(payload: String, size: Int = 800): Bitmap? = try {
 }
 
 /** Simpan gambar QRIS ke Galeri (Pictures/Miunlock War) agar bisa dipindai dari ewallet lain. */
-private fun saveQrisToGallery(context: Context, bitmap: Bitmap, invoiceId: Long): String {
-    val fileName = "qris-miunlock-$invoiceId.png"
+private fun saveQrisToGallery(
+    context: Context,
+    bitmap: Bitmap,
+    invoiceId: Long,
+    suffix: String,
+): String {
+    val fileName = "qris-miunlock-$invoiceId-$suffix.png"
     val savedPath = "Pictures/Miunlock War/$fileName"
     return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
