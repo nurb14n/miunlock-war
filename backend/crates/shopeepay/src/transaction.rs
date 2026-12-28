@@ -28,6 +28,8 @@ pub struct TransactionFilter {
 pub struct ShopeePayClient {
     http: reqwest::Client,
     token: String,
+    store_id: String,
+    merchant_id: String,
 }
 
 impl ShopeePayClient {
@@ -37,12 +39,31 @@ impl ShopeePayClient {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { http, token }
+        Self {
+            http,
+            token,
+            store_id: String::new(),
+            merchant_id: String::new(),
+        }
+    }
+
+    /// Batasi hasil ke satu store/merchant (kosong = tidak difilter).
+    #[must_use]
+    pub fn with_scope(
+        mut self,
+        store_id: impl Into<String>,
+        merchant_id: impl Into<String>,
+    ) -> Self {
+        self.store_id = store_id.into().trim().to_string();
+        self.merchant_id = merchant_id.into().trim().to_string();
+        self
     }
 
     pub fn from_env() -> Self {
         let token = std::env::var("SHOPEEPAY_TOKEN").unwrap_or_default();
-        Self::new(token)
+        let store_id = std::env::var("SHOPEEPAY_STORE_ID").unwrap_or_default();
+        let merchant_id = std::env::var("SHOPEEPAY_MERCHANT_ID").unwrap_or_default();
+        Self::new(token).with_scope(store_id, merchant_id)
     }
 
     #[must_use]
@@ -95,6 +116,12 @@ impl ShopeePayClient {
             if let Some(arr) = list.as_array() {
                 for raw in arr {
                     if let Some(tx) = normalize(raw) {
+                        if !self.store_id.is_empty() && tx.store_id != self.store_id {
+                            continue;
+                        }
+                        if !self.merchant_id.is_empty() && tx.merchant_id != self.merchant_id {
+                            continue;
+                        }
                         out.push(tx);
                     }
                 }
@@ -183,25 +210,28 @@ impl ShopeePayClient {
     }
 }
 
+fn id_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
 fn normalize(raw: &Value) -> Option<ShopeePayTransaction> {
-    let tx_id = raw.get("transactionId")?.as_str()?.to_string();
+    let tx_id = id_string(raw.get("transactionId"));
     if tx_id.is_empty() {
         return None;
     }
-    let amount_raw = raw.get("amount")?.as_str()?;
-    let amount = parse_id_amount(amount_raw)?;
+    let amount = match raw.get("amount") {
+        Some(Value::String(text)) => parse_id_amount(text)?,
+        Some(Value::Number(number)) => number.as_i64()?,
+        _ => return None,
+    };
     let create_time = raw.get("createTime")?.as_i64()?;
     let status = raw.get("status").and_then(Value::as_i64).unwrap_or(-1);
-    let store_id = raw
-        .get("storeId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let merchant_id = raw
-        .get("merchantId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let store_id = id_string(raw.get("storeId"));
+    let merchant_id = id_string(raw.get("merchantId"));
     let service = raw
         .get("service")
         .and_then(Value::as_i64)
@@ -244,6 +274,23 @@ mod tests {
         assert!(tx.completed);
         assert_eq!(tx.store_id, "123");
         assert_eq!(tx.payment_type, "shopee:1");
+    }
+
+    #[test]
+    fn normalize_accepts_numeric_ids() {
+        let tx = normalize(&json!({
+            "transactionId": 264693445089687719_i64,
+            "amount": "30.043",
+            "createTime": 1797868800,
+            "status": 3,
+            "storeId": 24088792,
+            "merchantId": 25072825,
+        }))
+        .unwrap();
+        assert_eq!(tx.transaction_id, "264693445089687719");
+        assert_eq!(tx.amount_idr, 30043);
+        assert_eq!(tx.store_id, "24088792");
+        assert_eq!(tx.merchant_id, "25072825");
     }
 
     #[test]
