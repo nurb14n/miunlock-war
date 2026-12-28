@@ -837,6 +837,55 @@ private fun DashboardCard(controller: LoginController) {
             enabled = !busy,
             onRefresh = { controller.refreshDashboard() },
         )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Beli Credit",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                "Bayar via QRIS ShopeePay. Credit masuk otomatis setelah pembayaran terdeteksi.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when {
+                state.packagesLoading && state.packages.isEmpty() -> {
+                    InfoNote("Memuat paket...")
+                }
+                state.packages.isEmpty() -> {
+                    InfoNote("Belum ada paket aktif. Hubungi admin.")
+                }
+                else -> {
+                    state.packages.forEach { pkg ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(pkg.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${pkg.credits} credit \u00b7 ${formatRupiah(pkg.priceIdr)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = { controller.buyPackage(pkg) },
+                                enabled = !busy && state.buyingPackageId == null,
+                            ) {
+                                Text(
+                                    if (state.buyingPackageId == pkg.id) "Memproses..." else "Beli",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1006,6 +1055,69 @@ private fun DashboardCard(controller: LoginController) {
             },
         )
     }
+    state.pendingInvoice?.let { invoice ->
+        AlertDialog(
+            onDismissRequest = { controller.dismissPendingInvoice() },
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text("Bayar Invoice") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paket ${invoice.packageName} (+${invoice.credits} credit)",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Bayar tepat nominal ini ke QRIS ShopeePay statis admin:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        formatRupiah(invoice.amountIdr),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        "Pindai QRIS dari ewallet lain (DANA/OVO/GoPay/m-banking) " +
+                            "dan masukkan nominal persis di atas. Credit masuk " +
+                            "otomatis setelah pembayaran terdeteksi (maks \u00b115 detik " +
+                            "setelah dibayar), tanpa perlu konfirmasi admin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.watchingPayment) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "Menunggu pembayaran terdeteksi...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { controller.checkPaymentNow() }) {
+                    Text("Saya sudah bayar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { controller.dismissPendingInvoice() }) {
+                    Text("Tutup")
+                }
+            },
+        )
+    }
+}
+
+private fun formatRupiah(value: Long): String {
+    val negative = value < 0
+    val digits = kotlin.math.abs(value).toString()
+    val out = StringBuilder()
+    digits.forEachIndexed { index, ch ->
+        if (index > 0 && (digits.length - index) % 3 == 0) out.append('.')
+        out.append(ch)
+    }
+    return if (negative) "Rp-$out" else "Rp$out"
 }
 
 @Composable
@@ -1066,7 +1178,7 @@ private fun BalancePanel(
                     !loaded && refreshing -> "Memuat data dari server..."
                     !loaded -> "Data belum dimuat. Tekan Muat ulang."
                     credits > 0 -> "1 credit ditahan setiap menjadwalkan war."
-                    else -> "Saldo habis. Hubungi admin untuk menambah credit."
+                    else -> "Saldo habis. Beli credit di bawah atau hubungi admin."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),

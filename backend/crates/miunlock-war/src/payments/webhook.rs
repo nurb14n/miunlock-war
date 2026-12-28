@@ -30,6 +30,7 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
         .route("/v1/auth/login", post(login))
         .route("/v1/session", post(session_upload))
         .route("/v1/me", get(me))
+        .route("/v1/packages", get(list_client_packages))
         .route("/v1/war", post(start_war))
         .route("/v1/account/rename", post(rename_account))
         .route("/v1/account/remove", post(remove_account))
@@ -579,6 +580,69 @@ struct ShopeePayRequest {
 struct ShopeePayResponse {
     ok: bool,
     message: String,
+    invoice_id: Option<i64>,
+    amount_idr: Option<i64>,
+    credits: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct PackageView {
+    id: i64,
+    name: String,
+    credits: i64,
+    price_idr: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct PackagesResponse {
+    ok: bool,
+    message: String,
+    packages: Vec<PackageView>,
+}
+
+/// Daftar paket aktif untuk klien yang login (dipakai aplikasi Android).
+async fn list_client_packages(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+) -> Json<PackagesResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            return Json(PackagesResponse {
+                ok: false,
+                message: "Login diperlukan.".to_string(),
+                packages: Vec::new(),
+            });
+        }
+        Err(message) => {
+            return Json(PackagesResponse {
+                ok: false,
+                message,
+                packages: Vec::new(),
+            });
+        }
+    };
+    let _ = user_id;
+    match state.app.db.list_active_packages().await {
+        Ok(packages) => Json(PackagesResponse {
+            ok: true,
+            message: String::new(),
+            packages: packages
+                .into_iter()
+                .map(|package| PackageView {
+                    id: package.id,
+                    name: package.name,
+                    credits: package.credits,
+                    price_idr: package.price_idr,
+                })
+                .collect(),
+        }),
+        Err(error) => Json(PackagesResponse {
+            ok: false,
+            message: format!("Gagal membaca paket: {error}"),
+            packages: Vec::new(),
+        }),
+    }
 }
 
 /// Buat invoice pending untuk pembayaran ShopeePay statis.
@@ -595,10 +659,21 @@ async fn create_shopeepay_invoice(
         Ok(None) => {
             return Json(ShopeePayResponse {
                 ok: false,
+                invoice_id: None,
+                amount_idr: None,
+                credits: None,
                 message: "Login diperlukan.".to_string(),
             });
         }
-        Err(message) => return Json(ShopeePayResponse { ok: false, message }),
+        Err(message) => {
+            return Json(ShopeePayResponse {
+                ok: false,
+                invoice_id: None,
+                amount_idr: None,
+                credits: None,
+                message,
+            });
+        }
     };
 
     let Some(package) = state
@@ -611,12 +686,18 @@ async fn create_shopeepay_invoice(
     else {
         return Json(ShopeePayResponse {
             ok: false,
+            invoice_id: None,
+            amount_idr: None,
+            credits: None,
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
     if !package.active {
         return Json(ShopeePayResponse {
             ok: false,
+            invoice_id: None,
+            amount_idr: None,
+            credits: None,
             message: "Paket tidak aktif.".to_string(),
         });
     }
@@ -630,6 +711,9 @@ async fn create_shopeepay_invoice(
     {
         Ok(invoice) => Json(ShopeePayResponse {
             ok: true,
+            invoice_id: Some(invoice.id),
+            amount_idr: Some(invoice.amount_idr),
+            credits: Some(invoice.credits),
             message: format!(
                 "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
                 invoice.id, package.name, invoice.amount_idr
@@ -637,6 +721,9 @@ async fn create_shopeepay_invoice(
         }),
         Err(error) => Json(ShopeePayResponse {
             ok: false,
+            invoice_id: None,
+            amount_idr: None,
+            credits: None,
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }
@@ -769,6 +856,24 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn client_packages_lists_active_only_and_requires_auth() {
+        let (db, _user_id, token, state, _temp) = client_fixture("utama").await;
+        let active = db.add_credit_package("1-Credit", 1, 30_000).await.unwrap();
+        let inactive = db.add_credit_package("Nonaktif", 5, 50_000).await.unwrap();
+        db.set_package_active(inactive, false).await.unwrap();
+
+        let Json(response) = list_client_packages(State(state.clone()), auth_headers(&token)).await;
+        assert!(response.ok, "{}", response.message);
+        assert_eq!(response.packages.len(), 1);
+        assert_eq!(response.packages[0].id, active);
+        assert_eq!(response.packages[0].price_idr, 30_000);
+
+        let Json(denied) = list_client_packages(State(state), HeaderMap::new()).await;
+        assert!(!denied.ok);
+        assert!(denied.packages.is_empty());
     }
 
     #[tokio::test]

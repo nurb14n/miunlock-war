@@ -28,6 +28,9 @@ pub enum Command {
     },
     /// Nonaktifkan paket (admin): /packagedisable <id>
     PackageDisable(i64),
+    /// Ubah harga paket (admin): /packageprice <id> <harga>
+    #[command(parse_with = "split")]
+    PackagePrice { id: i64, price_idr: i64 },
     /// Set proxy akun (admin): /proxy <id_akun> <url>
     #[command(parse_with = "split")]
     Proxy { id: i64, url: String },

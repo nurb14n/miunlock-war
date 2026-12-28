@@ -130,6 +130,32 @@ pub async fn handle_command(
                     .await?;
             }
         }
+        Command::PackagePrice { id, price_idr } => {
+            if !is_admin(&state, tg_id) {
+                bot.send_message(msg.chat.id, "Hanya admin.").await?;
+            } else if price_idr <= 0 {
+                bot.send_message(msg.chat.id, "Harga harus lebih dari 0.")
+                    .await?;
+            } else {
+                match state.db.set_package_price(id, price_idr).await {
+                    Ok(true) => {
+                        bot.send_message(
+                            msg.chat.id,
+                            format!(
+                                "Harga paket #{id} diubah ke {}.",
+                                views::format_rupiah(price_idr)
+                            ),
+                        )
+                        .await?;
+                    }
+                    Ok(false) => {
+                        bot.send_message(msg.chat.id, "Paket tidak ditemukan.")
+                            .await?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
         Command::Pair(label) => {
             let account = if label.trim().is_empty() {
                 None

@@ -64,6 +64,21 @@ impl Db {
         .await
     }
 
+    /// Ubah harga paket (dipakai admin lewat bot, mis. untuk testing).
+    pub async fn set_package_price(&self, id: i64, price_idr: i64) -> Result<bool, StoreError> {
+        if price_idr <= 0 {
+            return Err(StoreError::InvalidAmount);
+        }
+        let result =
+            sqlx::query("UPDATE credit_packages SET price_idr = ?, updated_at_ms = ? WHERE id = ?")
+                .bind(price_idr)
+                .bind(now_ms())
+                .bind(id)
+                .execute(self.pool())
+                .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub async fn set_package_active(&self, id: i64, active: bool) -> Result<bool, sqlx::Error> {
         let result =
             sqlx::query("UPDATE credit_packages SET active = ?, updated_at_ms = ? WHERE id = ?")
@@ -99,6 +114,22 @@ mod tests {
         assert_eq!(db.list_all_packages().await.unwrap().len(), 1);
         assert!(matches!(
             db.add_credit_package("bad", 0, 1000).await,
+            Err(StoreError::InvalidAmount)
+        ));
+    }
+
+    #[tokio::test]
+    async fn set_package_price_updates_and_validates() {
+        let db = test_db().await;
+        let pkg = package(&db).await;
+        assert!(db.set_package_price(pkg.id, 100).await.unwrap());
+        assert_eq!(
+            db.package_by_id(pkg.id).await.unwrap().unwrap().price_idr,
+            100
+        );
+        assert!(!db.set_package_price(999_999, 100).await.unwrap());
+        assert!(matches!(
+            db.set_package_price(pkg.id, 0).await,
             Err(StoreError::InvalidAmount)
         ));
     }

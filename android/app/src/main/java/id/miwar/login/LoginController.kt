@@ -9,6 +9,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,6 +27,21 @@ data class ClientAccount(
     val warDate: String? = null,
 )
 
+data class CreditPackageUi(
+    val id: Long,
+    val name: String,
+    val credits: Long,
+    val priceIdr: Long,
+)
+
+data class PendingInvoiceUi(
+    val invoiceId: Long,
+    val packageName: String,
+    val credits: Long,
+    val amountIdr: Long,
+    val creditsBefore: Long,
+)
+
 data class LoginUiState(
     val username: String = "",
     val password: String = "",
@@ -35,6 +52,11 @@ data class LoginUiState(
     val authPassword: String = "",
     val registerMode: Boolean = false,
     val credits: Long = 0,
+    val packages: List<CreditPackageUi> = emptyList(),
+    val packagesLoading: Boolean = false,
+    val buyingPackageId: Long? = null,
+    val pendingInvoice: PendingInvoiceUi? = null,
+    val watchingPayment: Boolean = false,
     val accounts: List<ClientAccount> = emptyList(),
     val dashboardLoaded: Boolean = false,
     val dashboardLoading: Boolean = false,
@@ -63,6 +85,8 @@ class LoginController(private val scope: CoroutineScope) {
 
     private var auth = XiaomiAuth()
     private val http = OkHttpClient()
+    private var paymentWatchJob: Job? = null
+    private var paymentWatchGeneration = 0
 
     fun restore(context: Context) {
         // LaunchedEffect dapat dipanggil ulang sebelum recompose memakai state
@@ -129,6 +153,7 @@ class LoginController(private val scope: CoroutineScope) {
                         .takeIf { it > 0 } ?: state.maxAccounts,
                     error = null,
                 )
+                refreshPackages()
             } else {
                 state = state.copy(
                     dashboardLoading = false,
@@ -178,6 +203,168 @@ class LoginController(private val scope: CoroutineScope) {
             }
         }
     }
+
+    /** Muat daftar paket aktif dari server. */
+    fun refreshPackages() {
+        val current = state
+        if (current.authToken.isBlank() || current.packagesLoading) return
+        state = current.copy(packagesLoading = true)
+        scope.launch {
+            val response = authorizedCall(current.authToken, "/v1/packages", null)
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            if (result?.optBoolean("ok") == true) {
+                val array = result.optJSONArray("packages")
+                val packages = buildList {
+                    for (index in 0 until (array?.length() ?: 0)) {
+                        val item = array?.optJSONObject(index) ?: continue
+                        add(
+                            CreditPackageUi(
+                                id = item.optLong("id"),
+                                name = item.optString("name"),
+                                credits = item.optLong("credits"),
+                                priceIdr = item.optLong("price_idr"),
+                            ),
+                        )
+                    }
+                }
+                state = state.copy(packagesLoading = false, packages = packages)
+            } else {
+                state = state.copy(packagesLoading = false)
+            }
+        }
+    }
+
+    /** Buat invoice ShopeePay untuk satu paket lalu pantau pembayarannya. */
+    fun buyPackage(pkg: CreditPackageUi) {
+        val current = state
+        if (current.authToken.isBlank() || current.buyingPackageId != null) return
+        val creditsBefore = current.credits
+        state = current.copy(
+            buyingPackageId = pkg.id,
+            pendingInvoice = null,
+            error = null,
+            status = "Membuat invoice...",
+        )
+        scope.launch {
+            val body = JSONObject().put("package_id", pkg.id).toString()
+            val response = authorizedCall(current.authToken, "/v1/pay/shopeepay", body)
+            val result = try {
+                JSONObject(response)
+            } catch (_: Exception) {
+                null
+            }
+            val ok = result?.optBoolean("ok") == true
+            val amount = result?.optLong("amount_idr", 0L) ?: 0L
+            if (ok && amount > 0) {
+                val invoice = PendingInvoiceUi(
+                    invoiceId = result.optLong("invoice_id"),
+                    packageName = pkg.name,
+                    credits = result.optLong("credits", pkg.credits)
+                        .takeIf { it > 0 } ?: pkg.credits,
+                    amountIdr = amount,
+                    creditsBefore = creditsBefore,
+                )
+                state = state.copy(
+                    buyingPackageId = null,
+                    pendingInvoice = invoice,
+                    status = result.optString("message").orEmpty()
+                        .ifEmpty { "Invoice dibuat. Bayar nominal uniknya ke QRIS." },
+                    error = null,
+                )
+                startPaymentWatch(invoice)
+            } else {
+                val message = result?.optString("message").orEmpty()
+                    .ifEmpty { response.ifEmpty { "Tidak ada respons server." } }
+                state = state.copy(
+                    buyingPackageId = null,
+                    pendingInvoice = null,
+                    status = null,
+                    error = message,
+                )
+            }
+        }
+    }
+
+    private fun startPaymentWatch(invoice: PendingInvoiceUi) {
+        paymentWatchJob?.cancel()
+        val generation = ++paymentWatchGeneration
+        state = state.copy(watchingPayment = true)
+        paymentWatchJob = scope.launch {
+            repeat(24) {
+                delay(5_000)
+                if (generation != paymentWatchGeneration) return@launch
+                val balance = fetchBalance(state.authToken)
+                if (balance != null && balance > invoice.creditsBefore) {
+                    if (generation == paymentWatchGeneration) {
+                        state = state.copy(
+                            credits = balance,
+                            pendingInvoice = null,
+                            watchingPayment = false,
+                            status = "Pembayaran terkonfirmasi. Credit ditambahkan.",
+                            error = null,
+                        )
+                        refreshDashboard()
+                    }
+                    return@launch
+                }
+            }
+            if (generation == paymentWatchGeneration) {
+                state = state.copy(watchingPayment = false)
+            }
+        }
+    }
+
+    /** Sekali cek manual: saldo sudah bertambah? Dipakai tombol "Saya sudah bayar". */
+    fun checkPaymentNow() {
+        val invoice = state.pendingInvoice ?: return
+        val token = state.authToken
+        if (token.isBlank()) return
+        scope.launch {
+            val balance = fetchBalance(token)
+            if (balance != null && balance > invoice.creditsBefore) {
+                onPaymentConfirmed(invoice, balance)
+            } else {
+                state = state.copy(
+                    error = "Pembayaran belum terdeteksi. Pastikan nominal dibayar persis.",
+                )
+            }
+        }
+    }
+
+    private fun onPaymentConfirmed(invoice: PendingInvoiceUi, balance: Long) {
+        paymentWatchGeneration++
+        paymentWatchJob?.cancel()
+        state = state.copy(
+            credits = balance,
+            pendingInvoice = null,
+            watchingPayment = false,
+            status = "Pembayaran terkonfirmasi. Credit ditambahkan.",
+            error = null,
+        )
+        refreshDashboard()
+    }
+
+    /** Tutup dialog invoice tanpa membatalkan invoice di server. */
+    fun dismissPendingInvoice() {
+        paymentWatchGeneration++
+        paymentWatchJob?.cancel()
+        state = state.copy(pendingInvoice = null, watchingPayment = false)
+    }
+
+    private suspend fun fetchBalance(token: String): Long? {
+        val response = authorizedCall(token, "/v1/me", null)
+        val result = try {
+            JSONObject(response)
+        } catch (_: Exception) {
+            null
+        }
+        return if (result?.optBoolean("ok") == true) result.optLong("credits") else null
+    }
+
 
     private suspend fun authorizedCall(token: String, path: String, body: String?): String =
         withContext(Dispatchers.IO) {

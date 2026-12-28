@@ -118,7 +118,8 @@ pub fn help() -> View {
          /proxyclear &lt;id_akun&gt; - hapus proxy akun\n\
          /packages - semua paket credit\n\
          /packageadd &lt;nama&gt; &lt;credit&gt; &lt;harga&gt;\n\
-         /packagedisable &lt;id&gt;",
+         /packagedisable &lt;id&gt;\n\
+         /packageprice &lt;id&gt; &lt;harga&gt; - ubah harga paket",
         vec![back_to_main()],
     )
 }
