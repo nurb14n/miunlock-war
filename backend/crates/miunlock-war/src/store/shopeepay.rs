@@ -54,12 +54,17 @@ impl Db {
         let now = now_ms();
         let expires_at = now + ttl_ms.max(60_000);
 
-        // Cari invoice pending yang masih berlaku dulu.
+        // Cari invoice pending yang masih berlaku dulu. Bila harga paket
+        // berubah sejak invoice lama dibuat, expire invoice lama dan buat
+        // yang baru agar nominalnya selalu memakai harga terkini.
         if let Some(existing) = self
             .pending_shopeepay_invoice(tg_user_id, package_id)
             .await?
         {
-            return Ok(existing);
+            if existing.amount_idr == amount {
+                return Ok(existing);
+            }
+            self.expire_shopeepay_invoice(existing.id).await?;
         }
 
         let result = sqlx::query(
@@ -319,6 +324,35 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(inv.amount_idr, inv2.amount_idr);
+    }
+
+    #[tokio::test]
+    async fn price_change_replaces_pending_invoice() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+        let first = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+
+        // Harga berubah: invoice pending lama di-expire, invoice baru dibuat.
+        db.set_package_price(pkg.id, 30_000).await.unwrap();
+        let second = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.amount_idr, 30_000 + (user % 900) + 1);
+        let stored_first = db.shopeepay_invoice_by_id(first.id).await.unwrap().unwrap();
+        assert_eq!(stored_first.status, "expired");
+
+        // Tanpa perubahan harga, invoice yang sama dikembalikan.
+        let again = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert_eq!(again.id, second.id);
     }
 
     #[tokio::test]
