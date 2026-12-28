@@ -1134,10 +1134,13 @@ private fun DashboardCard(controller: LoginController) {
                         }
                     }
                     Text(
-                        "Pindai QRIS dari ewallet lain (DANA/OVO/GoPay/m-banking) " +
-                            "dan masukkan nominal persis di atas. Credit masuk " +
-                            "otomatis setelah pembayaran terdeteksi (maks \u00b115 detik " +
-                            "setelah dibayar), tanpa perlu konfirmasi admin.",
+                        "Pindai QRIS ini dari ewallet/bank apa pun (DANA, OVO, GoPay, " +
+                            "SeaBank, m-banking) \u2014 nominal sudah terisi, tidak perlu " +
+                            "diketik. Catatan: membayar lewat aplikasi ShopeePay bisa " +
+                            "ditolak dengan pesan \u2018pesanan telah kadaluarsa\u2019; gunakan " +
+                            "aplikasi lain. Credit masuk otomatis setelah pembayaran " +
+                            "terdeteksi (maks \u00b115 detik setelah dibayar), tanpa perlu " +
+                            "konfirmasi admin.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

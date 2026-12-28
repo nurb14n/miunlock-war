@@ -388,6 +388,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeat_purchase_after_paid_works() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+
+        let first = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        db.mark_invoice_paid(first.id, "tx-repeat-1").await.unwrap();
+        assert_eq!(db.balance(user).await.unwrap(), 10);
+
+        // Pembelian kedua untuk paket yang sama harus bisa dibuat dan lunas lagi.
+        let second = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert_ne!(second.id, first.id);
+        db.mark_invoice_paid(second.id, "tx-repeat-2")
+            .await
+            .unwrap();
+        assert_eq!(db.balance(user).await.unwrap(), 20);
+
+        // Dan invoice ketiga juga bisa lewat jalur expire (ganti harga).
+        db.set_package_price(pkg.id, 30_000).await.unwrap();
+        let third = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert_eq!(third.amount_idr, 30_000 + (user % 900) + 1);
+        db.set_package_price(pkg.id, 100).await.unwrap();
+        let fourth = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert_ne!(fourth.id, third.id);
+        assert_eq!(
+            db.shopeepay_invoice_by_id(third.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "expired"
+        );
+    }
+
+    #[tokio::test]
     async fn unmatched_transaction_is_marked_seen_without_match() {
         let db = test_db().await;
 
