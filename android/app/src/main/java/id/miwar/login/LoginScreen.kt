@@ -55,6 +55,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -108,6 +111,7 @@ fun MiWarApp(controller: LoginController) {
     val scrollState = rememberScrollState()
     val bringIntoView = remember { BringIntoViewRequester() }
     var confirmLogout by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     val busy = state.loading || state.dashboardLoading
 
     LaunchedEffect(Unit) { controller.restore(context) }
@@ -153,11 +157,34 @@ fun MiWarApp(controller: LoginController) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                AppTopBar(
-                    state = state,
-                    busy = busy,
-                    onLogout = { confirmLogout = true },
-                )
+                Column {
+                    AppTopBar(
+                        state = state,
+                        busy = busy,
+                        onLogout = { confirmLogout = true },
+                    )
+                    if (state.authToken.isNotEmpty()) {
+                        val tabs = listOf("Beranda", "Akun Mi", "Beli Credit")
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            tabs.forEachIndexed { index, label ->
+                                SegmentedButton(
+                                    selected = selectedTab == index,
+                                    onClick = { selectedTab = index },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = index,
+                                        count = tabs.size,
+                                    ),
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
             },
             snackbarHost = {
                 SnackbarHost(
@@ -216,15 +243,20 @@ fun MiWarApp(controller: LoginController) {
                                 AuthCard(controller)
                             }
                             else -> {
-                                DashboardCard(controller)
-                                if (state.sessions.isNotEmpty()) {
-                                    MiAccountsCard(controller)
-                                }
-                                if (state.sessions.isEmpty() || state.addingSession) {
-                                    LoginCard(
-                                        controller = controller,
-                                        modifier = Modifier.bringIntoViewRequester(bringIntoView),
-                                    )
+                                when (selectedTab) {
+                                    1 -> {
+                                        if (state.sessions.isNotEmpty()) {
+                                            MiAccountsCard(controller)
+                                        }
+                                        if (state.sessions.isEmpty() || state.addingSession) {
+                                            LoginCard(
+                                                controller = controller,
+                                                modifier = Modifier.bringIntoViewRequester(bringIntoView),
+                                            )
+                                        }
+                                    }
+                                    2 -> BuyCreditCard(controller)
+                                    else -> DashboardCard(controller)
                                 }
                             }
                         }
@@ -835,7 +867,6 @@ private fun MiAccountsCard(controller: LoginController) {
 
 @Composable
 private fun DashboardCard(controller: LoginController) {
-    val context = LocalContext.current
     val state = controller.state
     val busy = state.loading || state.dashboardLoading
     var warTarget by remember { mutableStateOf<String?>(null) }
@@ -850,55 +881,6 @@ private fun DashboardCard(controller: LoginController) {
             enabled = !busy,
             onRefresh = { controller.refreshDashboard() },
         )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "Beli Credit",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                "Bayar via QRIS ShopeePay. Credit masuk otomatis setelah pembayaran terdeteksi.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            when {
-                state.packagesLoading && state.packages.isEmpty() -> {
-                    InfoNote("Memuat paket...")
-                }
-                state.packages.isEmpty() -> {
-                    InfoNote("Belum ada paket aktif. Hubungi admin.")
-                }
-                else -> {
-                    state.packages.forEach { pkg ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(pkg.name, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${pkg.credits} credit \u00b7 ${formatRupiah(pkg.priceIdr)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Button(
-                                onClick = { controller.buyPackage(pkg) },
-                                enabled = !busy && state.buyingPackageId == null,
-                            ) {
-                                Text(
-                                    if (state.buyingPackageId == pkg.id) "Memproses..." else "Beli",
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -933,7 +915,7 @@ private fun DashboardCard(controller: LoginController) {
                         "Data akun belum dimuat. Tekan Muat ulang di atas."
                     }
                     else -> {
-                        "Belum ada akun Mi terhubung. Masuk akun Mi di bawah lalu kirim sesinya ke server."
+                        "Belum ada akun Mi terhubung. Tambahkan dari tab Akun Mi."
                     }
                 },
             )
@@ -1068,6 +1050,66 @@ private fun DashboardCard(controller: LoginController) {
             },
         )
     }
+}
+
+@Composable
+private fun BuyCreditCard(controller: LoginController) {
+    val context = LocalContext.current
+    val state = controller.state
+    val busy = state.loading || state.dashboardLoading
+
+    AppCard {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Beli Credit",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                "Bayar via QRIS ShopeePay. Credit masuk otomatis setelah pembayaran terdeteksi.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when {
+                state.packagesLoading && state.packages.isEmpty() -> {
+                    InfoNote("Memuat paket...")
+                }
+                state.packages.isEmpty() -> {
+                    InfoNote("Belum ada paket aktif. Hubungi admin.")
+                }
+                else -> {
+                    state.packages.forEach { pkg ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(pkg.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${pkg.credits} credit \u00b7 ${formatRupiah(pkg.priceIdr)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = { controller.buyPackage(pkg) },
+                                enabled = !busy && state.buyingPackageId == null,
+                            ) {
+                                Text(
+                                    if (state.buyingPackageId == pkg.id) "Memproses..." else "Beli",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     state.pendingInvoice?.let { invoice ->
         AlertDialog(
             onDismissRequest = { controller.dismissPendingInvoice() },
@@ -1266,6 +1308,7 @@ private fun DashboardCard(controller: LoginController) {
             },
         )
     }
+
 }
 
 private fun qrisAndroidBitmap(payload: String, size: Int = 800): Bitmap? = try {
@@ -1402,7 +1445,7 @@ private fun BalancePanel(
                     !loaded && refreshing -> "Memuat data dari server..."
                     !loaded -> "Data belum dimuat. Tekan Muat ulang."
                     credits > 0 -> "1 credit ditahan setiap menjadwalkan war."
-                    else -> "Saldo habis. Beli credit di bawah atau hubungi admin."
+                    else -> "Saldo habis. Beli credit di tab Beli Credit atau hubungi admin."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
