@@ -1,6 +1,5 @@
 # Deploy
 
-Target: VPS Linux dengan systemd dan Caddy (TLS untuk webhook Midtrans).
 
 Untuk development di Termux (dengan `cloudflared`), lihat
 [`termux/README.md`](termux/README.md).
@@ -34,10 +33,8 @@ Untuk development di Termux (dengan `cloudflared`), lihat
    sudo systemctl enable --now miunlock-war
    sudo journalctl -u miunlock-war -f
    ```
-5. Webhook: pasang Caddy dengan `backend/deploy/Caddyfile`, lalu isi **Payment Notification URL** di dashboard Midtrans ke `https://<domain>/v1/paymentNotification`.
 
 ## Catatan
 
 - Sinkronkan jam VPS (`chrony`); timing war bergantung pada waktu yang akurat.
 - Satu instance per database. Jangan jalankan dua service dengan `data_dir` yang sama.
-- Sandbox Midtrans untuk uji coba; ganti `MIDTRANS_IS_PRODUCTION=true` setelah siap.

@@ -1,27 +1,18 @@
-//! Endpoint webhook Midtrans dan API sesi untuk APK klien.
+//! Endpoint API sesi untuk APK klien.
 
 use std::sync::Arc;
 
 use anyhow::Result;
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::DefaultBodyLimit;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use teloxide::prelude::*;
-use teloxide::types::ChatId;
 
-use crate::payments::midtrans::{
-    MidtransBody, body_int64_decimal, body_string, event_id, status_from_midtrans,
-};
 use crate::state::AppState;
-use crate::store::payments::PaymentApply;
 use miunlock_war_core::time::format_gmt8;
 
 #[derive(Clone)]
@@ -35,7 +26,6 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
     // Batasi body agar payload raksasa tidak menekan RAM webhook.
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/paymentNotification", post(notification))
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
         .route("/v1/session", post(session_upload))
@@ -43,6 +33,7 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
         .route("/v1/war", post(start_war))
         .route("/v1/account/rename", post(rename_account))
         .route("/v1/account/remove", post(remove_account))
+        .route("/v1/pay/shopeepay", post(create_shopeepay_invoice))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(WebhookState { app, bot });
 
@@ -50,26 +41,6 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
     tracing::info!("API/webhook mendengarkan di {bind}");
     axum::serve(listener, router).await?;
     Ok(())
-}
-
-async fn notification(State(state): State<WebhookState>, body: Bytes) -> impl IntoResponse {
-    let value: Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => return (StatusCode::BAD_REQUEST, "invalid json"),
-    };
-    let Some(map) = value.as_object() else {
-        return (StatusCode::BAD_REQUEST, "invalid body");
-    };
-    if !state.app.midtrans.verify_signature(map) {
-        return (StatusCode::FORBIDDEN, "invalid signature");
-    }
-    // Signature valid, tetapi kegagalan transien (fetch status/DB) harus
-    // dijawab 5xx agar Midtrans retry; 200 di sini akan menghilangkan event.
-    if let Err(error) = process(&state, map).await {
-        tracing::error!("webhook Midtrans gagal: {error:#}");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "processing failed");
-    }
-    (StatusCode::OK, "ok")
 }
 
 #[derive(Debug, Deserialize)]
@@ -599,90 +570,76 @@ async fn remove_account(
     }
 }
 
-async fn process(state: &WebhookState, body: &MidtransBody) -> Result<()> {
-    let order_id = body_string(body, "order_id");
-    if order_id.is_empty() {
-        return Ok(());
-    }
+#[derive(Debug, Deserialize)]
+struct ShopeePayRequest {
+    package_id: i64,
+}
 
-    let Some(remote) = state.app.midtrans.status(&order_id).await else {
-        // Transien: biarkan handler menjawab 5xx agar Midtrans retry.
-        anyhow::bail!("midtrans status tidak tersedia untuk {order_id}");
+#[derive(Debug, Serialize)]
+struct ShopeePayResponse {
+    ok: bool,
+    message: String,
+}
+
+/// Buat invoice pending untuk pembayaran ShopeePay statis.
+///
+/// Nominal unik per user: `price + (tg_user_id % 900) + 1`, jadi poller
+/// bisa match transaksi dengan nominal ini tanpa ambigu.
+async fn create_shopeepay_invoice(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<ShopeePayRequest>,
+) -> Json<ShopeePayResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            return Json(ShopeePayResponse {
+                ok: false,
+                message: "Login diperlukan.".to_string(),
+            });
+        }
+        Err(message) => return Json(ShopeePayResponse { ok: false, message }),
     };
 
-    // Bandingkan body dengan status otoritatif dari Midtrans.
-    let body_tx = body_string(body, "transaction_id");
-    let remote_tx = body_string(&remote, "transaction_id");
-    if !body_tx.is_empty() && !remote_tx.is_empty() && body_tx != remote_tx {
-        tracing::error!("midtrans transaction_id mismatch {order_id}");
-        return Ok(());
-    }
-    let remote_order = body_string(&remote, "order_id");
-    if !remote_order.is_empty() && remote_order != order_id {
-        tracing::error!("midtrans order_id mismatch {order_id}");
-        return Ok(());
-    }
-    if let (Some(in_body), Some(in_remote)) = (
-        body_int64_decimal(body, "gross_amount"),
-        body_int64_decimal(&remote, "gross_amount"),
-    ) {
-        if in_body != in_remote {
-            tracing::error!("midtrans gross_amount mismatch {order_id}");
-            return Ok(());
-        }
-    }
-
-    let mut effective = remote;
-    if !effective.contains_key("gross_amount") && body.contains_key("gross_amount") {
-        effective.insert(
-            "gross_amount".to_string(),
-            body.get("gross_amount").cloned().unwrap_or(Value::Null),
-        );
-    }
-
-    let next_status = status_from_midtrans(
-        &body_string(&effective, "transaction_status"),
-        &body_string(&effective, "fraud_status"),
-    );
-    if next_status.is_empty() {
-        return Ok(());
-    }
-
-    let event = event_id(&effective);
-    let transaction_id = body_string(&effective, "transaction_id");
-    let raw = serde_json::to_string(&effective).unwrap_or_default();
-
-    let paid_amount = body_int64_decimal(&effective, "gross_amount");
-    let outcome = state
+    let Some(package) = state
         .app
         .db
-        .apply_payment_event(
-            &order_id,
-            &event,
-            next_status,
-            &transaction_id,
-            &raw,
-            paid_amount,
-        )
-        .await?;
-
-    if let PaymentApply::Credited {
-        tg_user_id,
-        credits,
-    } = outcome
-    {
-        if let Some(tg_id) = state.app.db.telegram_id(tg_user_id).await? {
-            let _ = state
-                .bot
-                .send_message(
-                    ChatId(tg_id),
-                    format!("Pembayaran diterima: {credits} credit ditambahkan."),
-                )
-                .await;
-        }
+        .package_by_id(request.package_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Json(ShopeePayResponse {
+            ok: false,
+            message: "Paket tidak ditemukan.".to_string(),
+        });
+    };
+    if !package.active {
+        return Json(ShopeePayResponse {
+            ok: false,
+            message: "Paket tidak aktif.".to_string(),
+        });
     }
 
-    Ok(())
+    let ttl_ms = 24 * 60 * 60 * 1000;
+    match state
+        .app
+        .db
+        .create_shopeepay_invoice(user_id, package.id, ttl_ms)
+        .await
+    {
+        Ok(invoice) => Json(ShopeePayResponse {
+            ok: true,
+            message: format!(
+                "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
+                invoice.id, package.name, invoice.amount_idr
+            ),
+        }),
+        Err(error) => Json(ShopeePayResponse {
+            ok: false,
+            message: format!("Gagal membuat invoice: {error}"),
+        }),
+    }
 }
 
 #[cfg(test)]

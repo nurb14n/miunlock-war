@@ -1,4 +1,4 @@
-//! Pembayaran credit via Midtrans QRIS.
+//! Integrasi pembayaran via ShopeePay statis (poller + endpoint).
 
-pub mod midtrans;
+pub mod poller;
 pub mod webhook;

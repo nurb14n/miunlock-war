@@ -5,7 +5,8 @@
 
 pub mod accounts;
 pub mod ledger;
-pub mod payments;
+pub mod packages;
+pub mod shopeepay;
 pub mod users;
 pub mod war_runs;
 

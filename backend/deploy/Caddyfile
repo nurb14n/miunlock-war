@@ -1,6 +1,4 @@
 # Ganti domain dengan domain webhook Anda.
-# Arahkan Payment Notification URL Midtrans ke:
-# https://<domain>/v1/paymentNotification
 miunlock-war.example.com {
 	reverse_proxy 127.0.0.1:8081
 }

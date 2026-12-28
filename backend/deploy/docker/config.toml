@@ -29,8 +29,6 @@ refund_on_failure = true
 refund_on_unknown = "reconcile"
 
 [payments]
-provider       = "midtrans"
-expiry_minutes = 15
 webhook_bind   = "0.0.0.0:8081"
 
 [notify]

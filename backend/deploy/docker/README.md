@@ -9,7 +9,6 @@ jadi tidak bentrok dengan layanan Mockara.
 cd backend/deploy/docker
 cp miunlock-war.env.example miunlock-war.env
 chmod 600 miunlock-war.env
-# isi TELOXIDE_TOKEN, MIUNLOCK_WAR_SESSION_KEY, MIDTRANS_SERVER_KEY
 # edit config.toml: allowed_user_ids, admin_user_ids
 ```
 
@@ -23,15 +22,12 @@ docker compose -f backend/deploy/docker/compose.yml logs -f
 Build image membutuhkan ±2 GB RAM (kompilasi Rust). Jika VPS terbatas,
 build di mesin lain lalu push ke registry dan ganti `build:` dengan `image:`.
 
-## Webhook Midtrans
 
 Container mendengarkan `0.0.0.0:8081` di dalam, dipetakan ke
 `127.0.0.1:8081` di host. Arahkan hostname webhook (mis.
 `mi.mockara.my.id`) ke port itu lewat reverse proxy/tunnel yang sudah ada di
-VPS, lalu set Payment Notification URL Midtrans ke:
 
 ```
-https://<hostname>/v1/paymentNotification
 ```
 
 Health check tersedia di `GET /healthz`.

@@ -16,7 +16,6 @@ termux-wake-lock
 ```
 
 - Token bot dari BotFather.
-- Akun Midtrans sandbox (server key sandbox).
 
 ## Tunnel (sekali saja)
 
@@ -34,7 +33,6 @@ milik tunnel `mockara-backend` yang dipakai layanan Mockara.
 
 ```bash
 cp backend/deploy/termux/env.example backend/deploy/termux/dev.env
-# isi TELOXIDE_TOKEN, MIDTRANS_SERVER_KEY, dan:
 #   MIUNLOCK_WAR_SESSION_KEY=$(openssl rand -base64 32)
 
 bash backend/deploy/termux/dev.sh
@@ -43,14 +41,11 @@ bash backend/deploy/termux/dev.sh
 Skrip menjalankan tunnel lalu `cargo run -p miunlock-war`. Ctrl-C menghentikan
 keduanya.
 
-Set **Payment Notification URL** di dashboard Midtrans ke:
 
 ```
-https://mi.mockara.my.id/v1/paymentNotification
 ```
 
 Uji pembayaran dengan simulator QRIS sandbox:
-`https://simulator.sandbox.midtrans.com/v2/qris/index`.
 
 ## Catatan
 

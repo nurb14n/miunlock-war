@@ -6,8 +6,8 @@ use migate::SessionStore;
 
 use crate::config::Config;
 use crate::pairing::PairingStore;
-use crate::payments::midtrans::MidtransClient;
 use crate::store::Db;
+use shopeepay::ShopeePayClient;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,7 +15,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub sessions: Arc<SessionStore>,
     pub pairings: Arc<PairingStore>,
-    pub midtrans: Arc<MidtransClient>,
+    pub shopeepay: Arc<ShopeePayClient>,
 }
 
 #[cfg(test)]
@@ -28,8 +28,8 @@ pub(crate) mod test_support {
     use super::AppState;
     use crate::config::Config;
     use crate::pairing::PairingStore;
-    use crate::payments::midtrans::MidtransClient;
     use crate::store::Db;
+    use shopeepay::ShopeePayClient;
 
     /// Direktori sementara yang dibersihkan saat drop.
     pub(crate) struct TempDir(PathBuf);
@@ -64,7 +64,7 @@ pub(crate) mod test_support {
                 config: Arc::new(Config::default()),
                 sessions: Arc::new(SessionStore::new(dir.join("sessions"), &[0u8; 32])),
                 pairings: Arc::new(PairingStore::default()),
-                midtrans: Arc::new(MidtransClient::from_keys("", "", false)),
+                shopeepay: Arc::new(ShopeePayClient::new("".to_string())),
             }
         }
     }

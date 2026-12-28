@@ -12,11 +12,13 @@ COPY crates/micommunity/Cargo.toml crates/micommunity/Cargo.toml
 COPY crates/migate/Cargo.toml crates/migate/Cargo.toml
 COPY crates/miunlock-war-core/Cargo.toml crates/miunlock-war-core/Cargo.toml
 COPY crates/miunlock-war/Cargo.toml crates/miunlock-war/Cargo.toml
+COPY crates/shopeepay/Cargo.toml crates/shopeepay/Cargo.toml
 RUN mkdir -p crates/micommunity/src crates/migate/src crates/miunlock-war-core/src \
-        crates/miunlock-war/src crates/miunlock-war/migrations \
+        crates/miunlock-war/src crates/miunlock-war/migrations crates/shopeepay/src \
     && echo '' > crates/micommunity/src/lib.rs \
     && echo '' > crates/migate/src/lib.rs \
     && echo '' > crates/miunlock-war-core/src/lib.rs \
+    && echo '' > crates/shopeepay/src/lib.rs \
     && echo '' > crates/miunlock-war/src/lib.rs \
     && echo 'fn main() {}' > crates/miunlock-war/src/main.rs \
     && cargo build --release -p miunlock-war

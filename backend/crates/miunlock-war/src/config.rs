@@ -137,8 +137,6 @@ pub enum UnknownRefundPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaymentsConfig {
-    pub provider: PaymentProvider,
-    pub expiry_minutes: u32,
     /// Alamat bind webhook; publikasikan lewat reverse proxy.
     pub webhook_bind: String,
 }
@@ -146,19 +144,9 @@ pub struct PaymentsConfig {
 impl Default for PaymentsConfig {
     fn default() -> Self {
         Self {
-            provider: PaymentProvider::Midtrans,
-            expiry_minutes: 15,
             webhook_bind: "127.0.0.1:8081".to_string(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PaymentProvider {
-    #[default]
-    Midtrans,
-    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -239,7 +227,6 @@ mod tests {
         assert_eq!(config.timing.offset_max_ms, 100);
         assert_eq!(config.timing.offset_step_ms, 5);
         assert!(config.credits.refund_on_failure);
-        assert_eq!(config.payments.provider, PaymentProvider::Midtrans);
         assert!(config.security.allowed_user_ids.is_empty());
         assert!(config.security.admin_user_ids.is_empty());
         assert_eq!(config.storage.data_dir, "data");
@@ -259,11 +246,6 @@ mod tests {
     fn unknown_fields_are_rejected() {
         let error = Config::from_toml_str("[limits]\nunknown_key = 1\n").unwrap_err();
         assert!(error.to_string().contains("unknown_key"));
-    }
-
-    #[test]
-    fn invalid_provider_is_rejected() {
-        assert!(Config::from_toml_str("[payments]\nprovider = \"bitcredit\"\n").is_err());
     }
 
     #[test]

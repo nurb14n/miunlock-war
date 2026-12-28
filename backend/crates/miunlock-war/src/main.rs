@@ -6,10 +6,10 @@ use migate::SessionStore;
 use miunlock_war::bot;
 use miunlock_war::config::Config;
 use miunlock_war::pairing::PairingStore;
-use miunlock_war::payments::midtrans::MidtransClient;
 use miunlock_war::secrets::session_key_from_env;
 use miunlock_war::state::AppState;
 use miunlock_war::store::Db;
+use shopeepay::ShopeePayClient;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(config),
         sessions: Arc::new(sessions),
         pairings: Arc::new(PairingStore::default()),
-        midtrans: Arc::new(MidtransClient::from_env()),
+        shopeepay: Arc::new(ShopeePayClient::from_env()),
     });
 
     let bot = teloxide::Bot::from_env();
@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
         Err(error) => tracing::error!("rekonsiliasi war gagal: {error:#}"),
     }
 
-    // Webhook pembayaran berjalan di samping bot.
+    // Webhook API sesi berjalan di samping bot.
     let webhook_state = Arc::clone(&state);
     let webhook_bot = bot.clone();
     let bind = state.config.payments.webhook_bind.clone();
@@ -60,9 +60,17 @@ async fn main() -> anyhow::Result<()> {
         if let Err(error) =
             miunlock_war::payments::webhook::serve(&bind, webhook_state, webhook_bot).await
         {
-            tracing::error!("webhook Midtrans berhenti: {error:#}");
+            tracing::error!("webhook berhenti: {error:#}");
         }
     });
+
+    // Poller transaksi ShopeePay: match ke invoice → kredit otomatis.
+    let poller_db = state.db.clone();
+    let poller_client = state.shopeepay.clone();
+    tokio::spawn(miunlock_war::payments::poller::run(
+        poller_db,
+        poller_client,
+    ));
 
     // Pemantau rilis APK: umumkan versi baru ke channel bila dikonfigurasi.
     tokio::spawn(miunlock_war::release_watch::run(

@@ -5,7 +5,7 @@
 
 use teloxide::types::{CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup};
 
-use crate::store::payments::CreditPackage;
+use crate::store::packages::CreditPackage;
 
 #[derive(Debug, Clone)]
 pub struct View {

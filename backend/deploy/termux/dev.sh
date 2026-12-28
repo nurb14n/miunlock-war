@@ -53,8 +53,6 @@ if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
 fi
 
 echo
-echo "Webhook publik : https://$PUBLIC_HOST/v1/paymentNotification"
-echo "Set Payment Notification URL Midtrans ke URL di atas."
 echo
 
 cargo run -p miunlock-war
