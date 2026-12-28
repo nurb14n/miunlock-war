@@ -40,6 +40,7 @@ data class PendingInvoiceUi(
     val credits: Long,
     val amountIdr: Long,
     val creditsBefore: Long,
+    val qrPayload: String? = null,
 )
 
 data class LoginUiState(
@@ -267,6 +268,8 @@ class LoginController(private val scope: CoroutineScope) {
                         .takeIf { it > 0 } ?: pkg.credits,
                     amountIdr = amount,
                     creditsBefore = creditsBefore,
+                    qrPayload = result.optString("qr_payload")
+                        .takeIf { it.isNotEmpty() },
                 )
                 state = state.copy(
                     buyingPackageId = null,

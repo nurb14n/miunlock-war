@@ -583,6 +583,7 @@ struct ShopeePayResponse {
     invoice_id: Option<i64>,
     amount_idr: Option<i64>,
     credits: Option<i64>,
+    qr_payload: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -662,6 +663,7 @@ async fn create_shopeepay_invoice(
                 invoice_id: None,
                 amount_idr: None,
                 credits: None,
+                qr_payload: None,
                 message: "Login diperlukan.".to_string(),
             });
         }
@@ -671,6 +673,7 @@ async fn create_shopeepay_invoice(
                 invoice_id: None,
                 amount_idr: None,
                 credits: None,
+                qr_payload: None,
                 message,
             });
         }
@@ -689,6 +692,7 @@ async fn create_shopeepay_invoice(
             invoice_id: None,
             amount_idr: None,
             credits: None,
+            qr_payload: None,
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
@@ -698,6 +702,7 @@ async fn create_shopeepay_invoice(
             invoice_id: None,
             amount_idr: None,
             credits: None,
+            qr_payload: None,
             message: "Paket tidak aktif.".to_string(),
         });
     }
@@ -709,21 +714,42 @@ async fn create_shopeepay_invoice(
         .create_shopeepay_invoice(user_id, package.id, ttl_ms)
         .await
     {
-        Ok(invoice) => Json(ShopeePayResponse {
-            ok: true,
-            invoice_id: Some(invoice.id),
-            amount_idr: Some(invoice.amount_idr),
-            credits: Some(invoice.credits),
-            message: format!(
-                "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
-                invoice.id, package.name, invoice.amount_idr
-            ),
-        }),
+        Ok(invoice) => {
+            // QR dinamis bernominal dari payload statis yang dikonfigurasi.
+            let qr_payload = {
+                let raw = state.app.config.payments.qris_static_payload.trim();
+                if raw.is_empty() {
+                    None
+                } else {
+                    match crate::payments::qris::to_dynamic(raw, invoice.amount_idr) {
+                        Ok(payload) => Some(payload),
+                        Err(error) => {
+                            tracing::warn!(
+                                "payload QRIS statis tidak valid, QR dinamis dilewati: {error}"
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+            Json(ShopeePayResponse {
+                ok: true,
+                invoice_id: Some(invoice.id),
+                amount_idr: Some(invoice.amount_idr),
+                credits: Some(invoice.credits),
+                qr_payload,
+                message: format!(
+                    "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
+                    invoice.id, package.name, invoice.amount_idr
+                ),
+            })
+        }
         Err(error) => Json(ShopeePayResponse {
             ok: false,
             invoice_id: None,
             amount_idr: None,
             credits: None,
+            qr_payload: None,
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }

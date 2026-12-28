@@ -1,6 +1,14 @@
 package id.miwar.login
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.content.ContentValues
+import android.graphics.Color as AndroidColor
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -60,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -69,6 +78,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +94,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
@@ -823,6 +835,7 @@ private fun MiAccountsCard(controller: LoginController) {
 
 @Composable
 private fun DashboardCard(controller: LoginController) {
+    val context = LocalContext.current
     val state = controller.state
     val busy = state.loading || state.dashboardLoading
     var warTarget by remember { mutableStateOf<String?>(null) }
@@ -1077,6 +1090,49 @@ private fun DashboardCard(controller: LoginController) {
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
                     )
+                    invoice.qrPayload?.let { payload ->
+                        val qrBitmap by produceState<Bitmap?>(initialValue = null, payload) {
+                            value = qrisAndroidBitmap(payload)
+                        }
+                        var savedNote by remember(payload) { mutableStateOf<String?>(null) }
+                        val bmp = qrBitmap
+                        if (bmp != null) {
+                            Text(
+                                "Pindai QRIS ini \u2014 nominal sudah terisi:",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(color = Color.White, shape = MaterialTheme.shapes.medium) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "QRIS pembayaran",
+                                        modifier = Modifier
+                                            .padding(12.dp)
+                                            .size(220.dp),
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    savedNote = saveQrisToGallery(context, bmp, invoice.invoiceId)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Unduh QRIS")
+                            }
+                            savedNote?.let { note ->
+                                Text(
+                                    note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     Text(
                         "Pindai QRIS dari ewallet lain (DANA/OVO/GoPay/m-banking) " +
                             "dan masukkan nominal persis di atas. Credit masuk " +
@@ -1106,6 +1162,66 @@ private fun DashboardCard(controller: LoginController) {
                 }
             },
         )
+    }
+}
+
+private fun qrisAndroidBitmap(payload: String, size: Int = 800): Bitmap? = try {
+    val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, size, size)
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    for (x in 0 until size) {
+        for (y in 0 until size) {
+            bitmap.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+        }
+    }
+    bitmap
+} catch (_: Exception) {
+    null
+}
+
+/** Simpan gambar QRIS ke Galeri (Pictures/Miunlock War) agar bisa dipindai dari ewallet lain. */
+private fun saveQrisToGallery(context: Context, bitmap: Bitmap, invoiceId: Long): String {
+    val fileName = "qris-miunlock-$invoiceId.png"
+    val savedPath = "Pictures/Miunlock War/$fileName"
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/Miunlock War",
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values,
+            ) ?: return "Gagal menyimpan QRIS ke galeri."
+            val written = context.contentResolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } == true
+            if (!written) return "Gagal menyimpan QRIS ke galeri."
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            context.contentResolver.update(uri, values, null, null)
+            "QRIS tersimpan di Galeri ($savedPath)."
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "Miunlock War",
+            )
+            dir.mkdirs()
+            val file = File(dir, fileName)
+            val written = file.outputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (!written) return "Gagal menyimpan QRIS ke galeri."
+            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+            "QRIS tersimpan di Galeri ($savedPath)."
+        }
+    } catch (error: Exception) {
+        "Gagal menyimpan QRIS: ${error.message}"
     }
 }
 
