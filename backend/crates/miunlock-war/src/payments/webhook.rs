@@ -746,9 +746,10 @@ async fn create_shopeepay_invoice(
         });
     }
 
-    // Invoice semua metode berumur 30 menit, sama dengan masa berlaku
-    // payment link; QRIS yang dibayar sesudah itu masuk masa tenggang poller.
-    let ttl_ms = 30 * 60 * 1000;
+    // Invoice semua metode berumur 24 jam; payment link mengikuti sisa
+    // umur invoice agar satu invoice hanya punya satu link selama hidupnya.
+    // QRIS yang dibayar sesudah itu masuk masa tenggang poller.
+    let ttl_ms = 24 * 60 * 60 * 1000;
     match state
         .app
         .db
@@ -760,21 +761,71 @@ async fn create_shopeepay_invoice(
                 // Payment Link resmi: nominal terkunci dan diterima aplikasi
                 // ShopeePay. Link yang masih berlaku dipakai ulang agar tidak
                 // dibuat baru tiap invoice dibuka; kedaluwarsa -> buat baru
-                // (validity 30 menit). Gagal -> fallback QR statis asli yang
-                // tetap bisa dibayar lewat ShopeePay (nominal manual).
+                // dengan masa berlaku mengikuti sisa umur invoice (maks 24 jam).
+                // Gagal -> fallback QR statis asli yang tetap bisa dibayar
+                // lewat ShopeePay (nominal manual).
                 let raw_static = state.app.config.payments.qris_static_payload.trim();
-                let validity_secs = 1_800u32;
                 let now_ms = crate::store::now_ms();
+                let validity_secs =
+                    ((invoice.expires_at_ms - now_ms) / 1000).clamp(60, 86_400) as u32;
                 let reusable = invoice
                     .payment_link_expires_at_ms
                     .filter(|exp| *exp > now_ms + 30_000)
                     .zip(invoice.payment_link.clone());
                 if let Some((expires, link)) = reusable {
-                    let payload = invoice
-                        .payment_link_deeplink
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(link);
+                    // Link dipakai ulang; sesi aplikasi (deeplink) dibuat segar
+                    // tiap invoice dibuka agar tidak kedaluwarsa di tengah.
+                    let link_code = link.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                    let customer_email = state
+                        .app
+                        .db
+                        .client_email(user_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let customer_name = customer_email
+                        .split('@')
+                        .next()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("Pelanggan")
+                        .to_string();
+                    let payload = match state
+                        .app
+                        .shopeepay
+                        .prepare_payment_link_app_open(link_code, &customer_name, &customer_email)
+                        .await
+                    {
+                        Ok(app_url) => {
+                            if let Err(error) = state
+                                .app
+                                .db
+                                .set_invoice_payment_link(
+                                    invoice.id,
+                                    &link,
+                                    Some(&app_url),
+                                    expires,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    "gagal menyimpan deeplink segar invoice {}: {error}",
+                                    invoice.id
+                                );
+                            }
+                            app_url
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "penyiapan sesi aplikasi ulang gagal, pakai deeplink tersimpan: {error}"
+                            );
+                            invoice
+                                .payment_link_deeplink
+                                .clone()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(link)
+                        }
+                    };
                     (Some(payload), "payment_link".to_string(), Some(expires))
                 } else {
                     let link_name = format!("Miunlock War #{}", invoice.id);
