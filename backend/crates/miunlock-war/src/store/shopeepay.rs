@@ -168,6 +168,47 @@ impl Db {
         .await
     }
 
+    /// Invoice yang baru saja kedaluwarsa tapi masih dalam masa tenggang:
+    /// pembayaran QRIS yang datang terlambat tetap bisa dicocokkan ke sini
+    /// (QRIS lokal tidak punya kedaluwarsa tertanam seperti payment link).
+    pub async fn invoice_by_amount_recently_expired(
+        &self,
+        amount_idr: i64,
+        not_before_ms: i64,
+    ) -> Result<Option<ShopeePayInvoice>, sqlx::Error> {
+        sqlx::query_as::<_, ShopeePayInvoice>(
+            "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
+             FROM shopeepay_invoices
+             WHERE amount_idr = ? AND status = 'pending' AND expires_at_ms <= ?
+               AND expires_at_ms > ?
+             ORDER BY expires_at_ms DESC LIMIT 1",
+        )
+        .bind(amount_idr)
+        .bind(now_ms())
+        .bind(not_before_ms)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    /// Invoice terbaru dengan nominal ini apa pun statusnya (petunjuk
+    /// notifikasi pembayaran terlambat untuk penanganan manual admin).
+    pub async fn invoice_by_amount_any(
+        &self,
+        amount_idr: i64,
+    ) -> Result<Option<ShopeePayInvoice>, sqlx::Error> {
+        sqlx::query_as::<_, ShopeePayInvoice>(
+            "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
+             FROM shopeepay_invoices
+             WHERE amount_idr = ?
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(amount_idr)
+        .fetch_optional(self.pool())
+        .await
+    }
+
     /// Tandai invoice sebagai paid dan kreditkan credit secara idempoten.
     pub async fn mark_invoice_paid(
         &self,
@@ -486,6 +527,58 @@ mod tests {
             Some("https://shopeepay.co.id/checkout/ABC")
         );
         assert_eq!(stored.payment_link_expires_at_ms, Some(123_456));
+    }
+
+    #[tokio::test]
+    async fn recently_expired_invoice_is_found_within_grace_only() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+        let inv = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+
+        // Lewatkan kedaluwarsa 1 menit lalu: aktif tidak ketemu, tenggang ketemu.
+        sqlx::query("UPDATE shopeepay_invoices SET expires_at_ms = ? WHERE id = ?")
+            .bind(now_ms() - 60_000)
+            .bind(inv.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            db.invoice_by_amount(inv.amount_idr)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let grace_start = now_ms() - 24 * 60 * 60 * 1000;
+        let found = db
+            .invoice_by_amount_recently_expired(inv.amount_idr, grace_start)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.id, inv.id);
+        assert!(
+            db.invoice_by_amount_any(inv.amount_idr)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Lebih tua dari masa tenggang: tidak lagi dicocokkan otomatis.
+        sqlx::query("UPDATE shopeepay_invoices SET expires_at_ms = ? WHERE id = ?")
+            .bind(now_ms() - 25 * 60 * 60 * 1000)
+            .bind(inv.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            db.invoice_by_amount_recently_expired(inv.amount_idr, grace_start)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

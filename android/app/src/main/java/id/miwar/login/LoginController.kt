@@ -280,7 +280,8 @@ class LoginController(private val scope: CoroutineScope) {
                     qrKind = result.optString("qr_kind")
                         .ifEmpty { if (method == "shopeepay") "static" else "dynamic" },
                     expiresAtMs = result.optLong("payment_link_expires_at_ms", 0L)
-                        .takeIf { it > 0 },
+                        .takeIf { it > 0 }
+                        ?: result.optLong("invoice_expires_at_ms", 0L).takeIf { it > 0 },
                 )
                 state = state.copy(
                     buyingPackageId = null,

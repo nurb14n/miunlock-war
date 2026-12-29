@@ -590,6 +590,7 @@ struct ShopeePayResponse {
     /// "dynamic" | "static" | "payment_link" — jenis QR pada qr_payload.
     qr_kind: String,
     payment_link_expires_at_ms: Option<i64>,
+    invoice_expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -672,6 +673,7 @@ async fn create_shopeepay_invoice(
                 qr_payload: None,
                 qr_kind: String::new(),
                 payment_link_expires_at_ms: None,
+                invoice_expires_at_ms: None,
                 message: "Login diperlukan.".to_string(),
             });
         }
@@ -684,6 +686,7 @@ async fn create_shopeepay_invoice(
                 qr_payload: None,
                 qr_kind: String::new(),
                 payment_link_expires_at_ms: None,
+                invoice_expires_at_ms: None,
                 message,
             });
         }
@@ -703,6 +706,7 @@ async fn create_shopeepay_invoice(
                 qr_payload: None,
                 qr_kind: String::new(),
                 payment_link_expires_at_ms: None,
+                invoice_expires_at_ms: None,
                 message: "Metode pembayaran tidak dikenal.".to_string(),
             });
         }
@@ -724,6 +728,7 @@ async fn create_shopeepay_invoice(
             qr_payload: None,
             qr_kind: String::new(),
             payment_link_expires_at_ms: None,
+            invoice_expires_at_ms: None,
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
@@ -736,11 +741,14 @@ async fn create_shopeepay_invoice(
             qr_payload: None,
             qr_kind: String::new(),
             payment_link_expires_at_ms: None,
+            invoice_expires_at_ms: None,
             message: "Paket tidak aktif.".to_string(),
         });
     }
 
-    let ttl_ms = 24 * 60 * 60 * 1000;
+    // Invoice semua metode berumur 30 menit, sama dengan masa berlaku
+    // payment link; QRIS yang dibayar sesudah itu masuk masa tenggang poller.
+    let ttl_ms = 30 * 60 * 1000;
     match state
         .app
         .db
@@ -888,6 +896,7 @@ async fn create_shopeepay_invoice(
                 qr_payload,
                 qr_kind,
                 payment_link_expires_at_ms,
+                invoice_expires_at_ms: Some(invoice.expires_at_ms),
                 message: format!(
                     "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
                     invoice.id, package.name, invoice.amount_idr
@@ -902,6 +911,7 @@ async fn create_shopeepay_invoice(
             qr_payload: None,
             qr_kind: String::new(),
             payment_link_expires_at_ms: None,
+            invoice_expires_at_ms: None,
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }

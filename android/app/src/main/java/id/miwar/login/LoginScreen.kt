@@ -1283,7 +1283,7 @@ private fun BuyCreditCard(controller: LoginController) {
                             if (remainingMs == 0L) {
                                 "Link sudah kedaluwarsa"
                             } else {
-                                "Link berlaku hingga ${formatExpiry(expires)} (GMT+7) " +
+                                "Berlaku hingga ${formatExpiry(expires)} (GMT+7) " +
                                     "\u2022 sisa ${formatRemaining(remainingMs)}"
                             },
                             style = MaterialTheme.typography.bodySmall,

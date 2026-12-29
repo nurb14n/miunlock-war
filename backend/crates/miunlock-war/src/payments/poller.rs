@@ -12,11 +12,17 @@ use teloxide::prelude::*;
 use teloxide::types::ChatId;
 
 use crate::store::Db;
+use crate::store::shopeepay::ShopeePayInvoice;
 
 /// Interval polling transaksi.
 pub const POLL_INTERVAL_MS: u64 = 15_000;
 /// Jendela waktu (detik) yang dicari tiap poll.
 pub const POLL_LOOKBACK_SECS: i64 = 120;
+/// Masa tenggang pencocokan pembayaran terlambat: pembayaran QRIS yang
+/// masuk setelah invoice kedaluwarsa 30 menit tetapi dalam 24 jam
+/// sesudahnya tetap dikreditkan otomatis. Lewat dari itu admin diberi
+/// tahu untuk penanganan manual (uang sudah masuk ke merchant).
+pub const LATE_PAYMENT_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Penanda episode token mati: notifikasi hanya sekali sampai pulih.
 #[derive(Debug, Default)]
@@ -52,7 +58,7 @@ enum PollError {
 pub async fn run(db: Db, client: Arc<ShopeePayClient>, bot: Bot, admin_ids: Vec<i64>) {
     let mut alert = TokenAlert::default();
     loop {
-        match poll_once(&db, &client).await {
+        match poll_once(&db, &client, &bot, &admin_ids).await {
             Ok(()) => alert.on_success(),
             Err(PollError::SessionDead(detail)) => {
                 tracing::warn!("token ShopeePay tidak valid: {detail}");
@@ -90,7 +96,56 @@ async fn notify_admins(bot: &Bot, admin_ids: &[i64], detail: &str) {
     }
 }
 
-async fn poll_once(db: &Db, client: &ShopeePayClient) -> Result<(), PollError> {
+fn format_wib(epoch_ms: i64) -> String {
+    // Waktu transaksi memakai GMT+7; format_gmt8(core) tinggal digeser 1 jam.
+    miunlock_war_core::time::format_gmt8(epoch_ms - 3_600_000).replace("GMT+8", "GMT+7")
+}
+
+async fn notify_unmatched_late_payment(
+    db: &Db,
+    bot: &Bot,
+    admin_ids: &[i64],
+    tx: &shopeepay::ShopeePayTransaction,
+    invoice: &ShopeePayInvoice,
+) {
+    if admin_ids.is_empty() {
+        return;
+    }
+    let email = db
+        .client_email(invoice.tg_user_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let text = format!(
+        "PERINGATAN: Pembayaran QRIS terlambat tidak ter-credit otomatis.\n\n         Transaksi: {}\n         Nominal: Rp{}\n         Waktu transaksi: {}\n         Kemungkinan invoice: #{} (user {}, nominal Rp{}, status {})\n\n         Uang sudah masuk ke merchant. Periksa manual: creditkan ke klien          lewat /grantclient bila memang pembayaran invoice ini, atau abaikan          bila bukan order Miunlock War.",
+        tx.transaction_id,
+        tx.amount_idr,
+        format_wib(tx.create_time * 1000),
+        invoice.id,
+        if email.is_empty() {
+            format!("id {}", invoice.tg_user_id)
+        } else {
+            email
+        },
+        invoice.amount_idr,
+        invoice.status,
+    );
+    for admin_id in admin_ids {
+        if let Err(error) = bot.send_message(ChatId(*admin_id), &text).await {
+            tracing::warn!(
+                "gagal mengirim notifikasi pembayaran terlambat ke admin {admin_id}: {error}"
+            );
+        }
+    }
+}
+
+async fn poll_once(
+    db: &Db,
+    client: &ShopeePayClient,
+    bot: &Bot,
+    admin_ids: &[i64],
+) -> Result<(), PollError> {
     if !client.is_configured() {
         return Err(PollError::SessionDead(
             "SHOPEEPAY_TOKEN belum diisi di env".to_string(),
@@ -123,11 +178,19 @@ async fn poll_once(db: &Db, client: &ShopeePayClient) -> Result<(), PollError> {
         if db.shopeepay_seen(&tx.transaction_id).await.unwrap_or(false) {
             continue;
         }
-        // cari invoice pending dengan nominal ini
-        let matched = db
+        // Cari invoice pending dengan nominal ini: utamakan yang masih
+        // aktif, lalu yang baru kedaluwarsa dalam masa tenggang.
+        let active = db
             .invoice_by_amount(tx.amount_idr)
             .await
             .map_err(|e| PollError::Other(e.to_string()))?;
+        let matched = match active {
+            Some(invoice) => Some(invoice),
+            None => db
+                .invoice_by_amount_recently_expired(tx.amount_idr, now_ms - LATE_PAYMENT_GRACE_MS)
+                .await
+                .map_err(|e| PollError::Other(e.to_string()))?,
+        };
         db.mark_shopeepay_seen(
             &tx.transaction_id,
             tx.amount_idr,
@@ -140,6 +203,11 @@ async fn poll_once(db: &Db, client: &ShopeePayClient) -> Result<(), PollError> {
             db.mark_invoice_paid(invoice.id, &tx.transaction_id)
                 .await
                 .map_err(|e| PollError::Other(e.to_string()))?;
+        } else if let Ok(Some(historical)) = db.invoice_by_amount_any(tx.amount_idr).await {
+            // Pembayaran terlambat di luar masa tenggang: uang sudah masuk
+            // tetapi tidak ter-credit otomatis. Beri tahu admin sekali per
+            // transaksi ini (dedup shopeepay_seen mencegah pengulangan).
+            notify_unmatched_late_payment(db, bot, admin_ids, &tx, &historical).await;
         }
     }
     Ok(())
