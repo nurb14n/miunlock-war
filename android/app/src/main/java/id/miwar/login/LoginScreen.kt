@@ -1497,7 +1497,9 @@ private fun saveQrisToGallery(
 // Waktu transaksi memakai GMT+7 (WIB); GMT+8 hanya untuk jadwal war.
 private fun formatRemaining(remainingMs: Long): String {
     val totalSeconds = remainingMs / 1_000
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return if (minutes > 0) "$minutes menit $seconds detik" else "$seconds detik"
 }
 
 private fun formatExpiry(epochMs: Long): String {
