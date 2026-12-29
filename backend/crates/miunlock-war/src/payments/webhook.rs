@@ -574,6 +574,9 @@ async fn remove_account(
 #[derive(Debug, Deserialize)]
 struct ShopeePayRequest {
     package_id: i64,
+    /// "shopeepay" | "other"; kosong diperlakukan sebagai "other".
+    #[serde(default)]
+    method: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -584,7 +587,8 @@ struct ShopeePayResponse {
     amount_idr: Option<i64>,
     credits: Option<i64>,
     qr_payload: Option<String>,
-    static_qr_payload: Option<String>,
+    /// "dynamic" | "static" | "payment_link" — jenis QR pada qr_payload.
+    qr_kind: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -665,7 +669,7 @@ async fn create_shopeepay_invoice(
                 amount_idr: None,
                 credits: None,
                 qr_payload: None,
-                static_qr_payload: None,
+                qr_kind: String::new(),
                 message: "Login diperlukan.".to_string(),
             });
         }
@@ -676,8 +680,26 @@ async fn create_shopeepay_invoice(
                 amount_idr: None,
                 credits: None,
                 qr_payload: None,
-                static_qr_payload: None,
+                qr_kind: String::new(),
                 message,
+            });
+        }
+    };
+
+    // Metode dipilih aplikasi sebelum invoice dibuat; QR hanya dibuat
+    // untuk metode yang dipilih (tidak pernah keduanya sekaligus).
+    let shopeepay_method = match request.method.as_deref().map(str::trim) {
+        None | Some("") | Some("other") => false,
+        Some("shopeepay") => true,
+        Some(_) => {
+            return Json(ShopeePayResponse {
+                ok: false,
+                invoice_id: None,
+                amount_idr: None,
+                credits: None,
+                qr_payload: None,
+                qr_kind: String::new(),
+                message: "Metode pembayaran tidak dikenal.".to_string(),
             });
         }
     };
@@ -696,7 +718,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
-            static_qr_payload: None,
+            qr_kind: String::new(),
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
@@ -707,7 +729,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
-            static_qr_payload: None,
+            qr_kind: String::new(),
             message: "Paket tidak aktif.".to_string(),
         });
     }
@@ -720,20 +742,54 @@ async fn create_shopeepay_invoice(
         .await
     {
         Ok(invoice) => {
-            // QR dinamis bernominal dari payload statis yang dikonfigurasi,
-            // plus payload statis aslinya untuk pembayar lewat aplikasi
-            // ShopeePay (QR dinamis hasil konversi manual ditolak ShopeePay
-            // dengan "pesanan telah kadaluarsa" karena tidak terdaftar).
-            let (qr_payload, static_qr_payload) = {
+            let (qr_payload, qr_kind) = if shopeepay_method {
+                // Payment Link resmi: nominal terkunci dan diterima aplikasi
+                // ShopeePay. Gagal (token/endpoint) -> fallback QR statis asli
+                // yang tetap bisa dibayar lewat ShopeePay (nominal manual).
+                let raw_static = state.app.config.payments.qris_static_payload.trim();
+                let validity_secs = ((invoice.expires_at_ms - crate::store::now_ms()) / 1000)
+                    .clamp(60, 86_400) as u32;
+                let link_name = format!("Miunlock War #{}", invoice.id);
+                let description = format!(
+                    "Pembelian {} credit (invoice #{})",
+                    invoice.credits, invoice.id
+                );
+                match state
+                    .app
+                    .shopeepay
+                    .create_payment_link(
+                        &link_name,
+                        invoice.amount_idr,
+                        &description,
+                        validity_secs,
+                        true,
+                    )
+                    .await
+                {
+                    Ok(url) => (Some(url), "payment_link".to_string()),
+                    Err(error) => {
+                        tracing::warn!("pembuatan payment link gagal, fallback QR statis: {error}");
+                        if raw_static.is_empty() {
+                            (None, "static".to_string())
+                        } else {
+                            (Some(raw_static.to_string()), "static".to_string())
+                        }
+                    }
+                }
+            } else {
+                // E-wallet/bank lain: QR dinamis hasil konversi lokal
+                // (nominal tertanam, diterima SeaBank/OVO/DANA/dll).
                 let raw = state.app.config.payments.qris_static_payload.trim();
                 if raw.is_empty() {
-                    (None, None)
+                    (None, "dynamic".to_string())
                 } else {
                     match crate::payments::qris::to_dynamic(raw, invoice.amount_idr) {
-                        Ok(payload) => (Some(payload), Some(raw.to_string())),
+                        Ok(payload) => (Some(payload), "dynamic".to_string()),
                         Err(error) => {
-                            tracing::warn!("payload QRIS statis tidak valid, QR dilewati: {error}");
-                            (None, None)
+                            tracing::warn!(
+                                "payload QRIS statis tidak valid, QR dinamis dilewati: {error}"
+                            );
+                            (None, "dynamic".to_string())
                         }
                     }
                 }
@@ -744,7 +800,7 @@ async fn create_shopeepay_invoice(
                 amount_idr: Some(invoice.amount_idr),
                 credits: Some(invoice.credits),
                 qr_payload,
-                static_qr_payload,
+                qr_kind,
                 message: format!(
                     "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
                     invoice.id, package.name, invoice.amount_idr
@@ -757,7 +813,7 @@ async fn create_shopeepay_invoice(
             amount_idr: None,
             credits: None,
             qr_payload: None,
-            static_qr_payload: None,
+            qr_kind: String::new(),
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }
@@ -911,7 +967,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invoice_carries_dynamic_and_static_qr_payloads() {
+    async fn invoice_generates_only_chosen_payment_method_qr() {
         const STATIC: &str = "00020101021126440014ID.CO.QRIS.WWW0115ID10200240000000303UMI5204549953033605802ID5912TOKO DEMO QR6010JAKARTA UT61059999963045380";
         let (db, _user_id, token, mut state, _temp) = client_fixture("utama").await;
         let package_id = db.add_credit_package("1-Credit", 1, 30_000).await.unwrap();
@@ -927,15 +983,20 @@ mod tests {
             shopeepay: state.app.shopeepay.clone(),
         });
 
-        let Json(response) = create_shopeepay_invoice(
-            State(state),
+        // Tanpa method (app lama) = other: QR dinamis lokal saja.
+        let Json(first) = create_shopeepay_invoice(
+            State(state.clone()),
             auth_headers(&token),
-            Json(ShopeePayRequest { package_id }),
+            Json(ShopeePayRequest {
+                package_id,
+                method: None,
+            }),
         )
         .await;
-        assert!(response.ok, "{}", response.message);
-        let amount = response.amount_idr.expect("amount terisi");
-        let dynamic = response.qr_payload.expect("QR dinamis terisi");
+        assert!(first.ok, "{}", first.message);
+        assert_eq!(first.qr_kind, "dynamic");
+        let amount = first.amount_idr.expect("amount terisi");
+        let dynamic = first.qr_payload.expect("QR dinamis terisi");
         assert!(
             dynamic.contains("010212"),
             "tag 01 harus dinamis: {dynamic}"
@@ -945,7 +1006,22 @@ mod tests {
             dynamic.contains(&format!("54{:02}{amount_text}", amount_text.len())),
             "tag 54 harus berisi nominal invoice: {dynamic}"
         );
-        assert_eq!(response.static_qr_payload.as_deref(), Some(STATIC));
+
+        // Method shopeepay tanpa kredensial payment link (client tes kosong)
+        // -> fallback QR statis asli, invoice yang sama.
+        let Json(second) = create_shopeepay_invoice(
+            State(state),
+            auth_headers(&token),
+            Json(ShopeePayRequest {
+                package_id,
+                method: Some("shopeepay".to_string()),
+            }),
+        )
+        .await;
+        assert!(second.ok, "{}", second.message);
+        assert_eq!(second.invoice_id, first.invoice_id);
+        assert_eq!(second.qr_kind, "static");
+        assert_eq!(second.qr_payload.as_deref(), Some(STATIC));
     }
 
     #[tokio::test]

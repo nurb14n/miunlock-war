@@ -41,7 +41,8 @@ data class PendingInvoiceUi(
     val amountIdr: Long,
     val creditsBefore: Long,
     val qrPayload: String? = null,
-    val staticQrPayload: String? = null,
+    val method: String = "other",
+    val qrKind: String = "dynamic",
 )
 
 data class LoginUiState(
@@ -241,7 +242,7 @@ class LoginController(private val scope: CoroutineScope) {
     }
 
     /** Buat invoice ShopeePay untuk satu paket lalu pantau pembayarannya. */
-    fun buyPackage(pkg: CreditPackageUi) {
+    fun buyPackage(pkg: CreditPackageUi, method: String) {
         val current = state
         if (current.authToken.isBlank() || current.buyingPackageId != null) return
         val creditsBefore = current.credits
@@ -252,7 +253,10 @@ class LoginController(private val scope: CoroutineScope) {
             status = "Membuat invoice...",
         )
         scope.launch {
-            val body = JSONObject().put("package_id", pkg.id).toString()
+            val body = JSONObject()
+                .put("package_id", pkg.id)
+                .put("method", method)
+                .toString()
             val response = authorizedCall(current.authToken, "/v1/pay/shopeepay", body)
             val result = try {
                 JSONObject(response)
@@ -271,8 +275,9 @@ class LoginController(private val scope: CoroutineScope) {
                     creditsBefore = creditsBefore,
                     qrPayload = result.optString("qr_payload")
                         .takeIf { it.isNotEmpty() },
-                    staticQrPayload = result.optString("static_qr_payload")
-                        .takeIf { it.isNotEmpty() },
+                    method = method,
+                    qrKind = result.optString("qr_kind")
+                        .ifEmpty { if (method == "shopeepay") "static" else "dynamic" },
                 )
                 state = state.copy(
                     buyingPackageId = null,

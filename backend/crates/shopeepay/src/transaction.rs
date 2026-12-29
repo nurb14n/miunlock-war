@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const PAY_BASE_URL: &str = "https://shopeepay.shopee.co.id";
 const TRANSACTIONS_PATH: &str = "/merchant/v1/partner-web/get-transaction-list";
+const PAYMENT_LINK_CREATE_PATH: &str = "/acquiring/v1/partner_web/payment-link/create";
 const INVALID_TOKEN_CODES: [&str; 2] = ["200020", "2010000"];
 const PAGE_SIZE: u32 = 10;
 
@@ -144,6 +145,56 @@ impl ShopeePayClient {
         Ok((out, cursor))
     }
 
+    /// Buat Payment Link resmi (sekali pakai, nominal terkunci) lewat
+    /// partner-web acquiring. Berbeda dari feed transaksi, endpoint ini
+    /// memakai token di header `X-TOB-TOKEN` (bukan envelope body) dan
+    /// nominal dikirim ×100000. Kembalikan URL checkout-nya.
+    pub async fn create_payment_link(
+        &self,
+        link_name: &str,
+        amount_idr: i64,
+        description: &str,
+        validity_secs: u32,
+        require_email: bool,
+    ) -> Result<String> {
+        if !self.is_configured() {
+            return Err(Error::SessionDead("SHOPEEPAY_TOKEN belum diisi".into()));
+        }
+        let body = payment_link_body(
+            link_name,
+            amount_idr,
+            description,
+            validity_secs,
+            require_email,
+            &self.merchant_id,
+            &self.store_id,
+        )
+        .ok_or_else(|| Error::ApiError {
+            code: "invalid_amount".to_string(),
+            reason: "nominal atau id merchant/store tidak valid".to_string(),
+        })?;
+
+        let response = self
+            .http
+            .post(format!("{PAY_BASE_URL}{PAYMENT_LINK_CREATE_PATH}"))
+            .header("Content-Type", "application/json;charset=UTF-8")
+            .header("X-TOB-TOKEN", &self.token)
+            .header("X-Store-Id", &self.store_id)
+            .body(body)
+            .send()
+            .await
+            .map_err(Error::Http)?;
+
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidJson)?;
+
+        if status == 401 {
+            return Err(Error::SessionDead("401".to_string()));
+        }
+        extract_payment_link(&parsed, status)
+    }
+
     async fn post_payment(&self, path: &str, payload: Value) -> Result<Value> {
         let body = json!({
             "data": {
@@ -216,6 +267,78 @@ fn id_string(value: Option<&Value>) -> String {
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
     }
+}
+
+/// Body JSON pembuatan Payment Link persis seperti web client partner
+/// (urutan field tidak penting; nominal ×100000, tipe link 1 = sekali pakai).
+fn payment_link_body(
+    link_name: &str,
+    amount_idr: i64,
+    description: &str,
+    validity_secs: u32,
+    require_email: bool,
+    merchant_id: &str,
+    store_id: &str,
+) -> Option<String> {
+    if amount_idr <= 0 {
+        return None;
+    }
+    let amount = amount_idr.checked_mul(100_000)?;
+    let merchant_id: i64 = merchant_id.trim().parse().ok()?;
+    let store_id: i64 = store_id.trim().parse().ok()?;
+    serde_json::to_string(&json!({
+        "data": {
+            "link_name": link_name,
+            "amount": amount,
+            "description": description,
+            "link_type": 1,
+            "validity_period": validity_secs,
+            "link_max_num_of_payments": 1,
+            "required_customer_data": {
+                "customer_name": false,
+                "phone_number": false,
+                "email_address": require_email,
+                "shipping_address": false,
+            },
+            "items": [],
+            "merchant_id": merchant_id,
+            "store_id": store_id,
+        }
+    }))
+    .ok()
+}
+
+fn extract_payment_link(parsed: &Value, http_status: u16) -> Result<String> {
+    let code = parsed.get("code").cloned().unwrap_or(Value::Null);
+    let code_text = match &code {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    if INVALID_TOKEN_CODES.contains(&code_text.as_str()) {
+        return Err(Error::SessionDead(code_text));
+    }
+    let link = parsed
+        .get("data")
+        .and_then(|data| data.get("payment_link"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if (200..300).contains(&http_status) && code_text == "0" && !link.is_empty() {
+        return Ok(link);
+    }
+    Err(Error::ApiError {
+        code: if code_text.is_empty() {
+            http_status.to_string()
+        } else {
+            code_text
+        },
+        reason: parsed
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
 }
 
 fn normalize(raw: &Value) -> Option<ShopeePayTransaction> {
@@ -291,6 +414,50 @@ mod tests {
         assert_eq!(tx.amount_idr, 30043);
         assert_eq!(tx.store_id, "24088792");
         assert_eq!(tx.merchant_id, "25072825");
+    }
+
+    #[test]
+    fn payment_link_body_matches_captured_shape() {
+        let body = payment_link_body(
+            "Miunlock War #3",
+            147,
+            "Pembelian 1 credit (invoice #3)",
+            1800,
+            true,
+            "25072825",
+            "24088792",
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        let data = &parsed["data"];
+        assert_eq!(data["amount"], 14_700_000);
+        assert_eq!(data["link_type"], 1);
+        assert_eq!(data["validity_period"], 1800);
+        assert_eq!(data["link_max_num_of_payments"], 1);
+        assert_eq!(data["required_customer_data"]["email_address"], true);
+        assert_eq!(data["required_customer_data"]["shipping_address"], false);
+        assert_eq!(data["merchant_id"], 25_072_825);
+        assert_eq!(data["store_id"], 24_088_792);
+        assert!(payment_link_body("x", 1, "d", 60, false, "bukan-angka", "24088792").is_none());
+        assert!(payment_link_body("x", 0, "d", 60, false, "25072825", "24088792").is_none());
+    }
+
+    #[test]
+    fn extract_payment_link_reads_captured_response() {
+        let parsed: Value = serde_json::from_str(
+            "{\"code\":0,\"data\":{\"payment_link\":\"https://shopeepay.co.id/checkout/SPcontoh\",\"link_name\":\"tes\",\"link_expire_time\":1798530558,\"amount\":14700000},\"msg\":\"\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_payment_link(&parsed, 200).unwrap(),
+            "https://shopeepay.co.id/checkout/SPcontoh"
+        );
+        let dead: Value =
+            serde_json::from_str("{\"code\":200020,\"msg\":\"invalid token\"}").unwrap();
+        assert!(matches!(
+            extract_payment_link(&dead, 200),
+            Err(Error::SessionDead(_))
+        ));
     }
 
     #[test]
