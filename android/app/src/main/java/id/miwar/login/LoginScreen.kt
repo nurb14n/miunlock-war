@@ -1269,7 +1269,7 @@ private fun BuyCreditCard(controller: LoginController) {
                     )
                     invoice.expiresAtMs?.let { expires ->
                         Text(
-                            "Link berlaku hingga ${formatExpiry(expires)} (GMT+8)",
+                            "Link berlaku hingga ${formatExpiry(expires)} (GMT+7)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -1492,9 +1492,10 @@ private fun saveQrisToGallery(
     }
 }
 
+// Waktu transaksi memakai GMT+7 (WIB); GMT+8 hanya untuk jadwal war.
 private fun formatExpiry(epochMs: Long): String {
     val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale("id", "ID"))
-    fmt.timeZone = java.util.TimeZone.getTimeZone("GMT+8")
+    fmt.timeZone = java.util.TimeZone.getTimeZone("GMT+7")
     return fmt.format(java.util.Date(epochMs))
 }
 
