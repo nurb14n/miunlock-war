@@ -1267,6 +1267,15 @@ private fun BuyCreditCard(controller: LoginController) {
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
                     )
+                    invoice.expiresAtMs?.let { expires ->
+                        Text(
+                            "Link berlaku hingga ${formatExpiry(expires)} (GMT+8)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     invoice.qrPayload?.let { payload ->
                         val qrBitmap by produceState<Bitmap?>(initialValue = null, payload) {
                             value = qrisAndroidBitmap(payload)
@@ -1280,13 +1289,15 @@ private fun BuyCreditCard(controller: LoginController) {
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text(
-                                payload,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (payload.startsWith("https://shopeepay.co.id/checkout/")) {
+                                Text(
+                                    payload,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             Button(
                                 onClick = {
                                     savedNote = openPaymentLink(context, payload)
@@ -1479,6 +1490,12 @@ private fun saveQrisToGallery(
     } catch (error: Exception) {
         "Gagal menyimpan QRIS: ${error.message}"
     }
+}
+
+private fun formatExpiry(epochMs: Long): String {
+    val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale("id", "ID"))
+    fmt.timeZone = java.util.TimeZone.getTimeZone("GMT+8")
+    return fmt.format(java.util.Date(epochMs))
 }
 
 private fun formatRupiah(value: Long): String {

@@ -43,6 +43,7 @@ data class PendingInvoiceUi(
     val qrPayload: String? = null,
     val method: String = "other",
     val qrKind: String = "dynamic",
+    val expiresAtMs: Long? = null,
 )
 
 data class LoginUiState(
@@ -278,6 +279,8 @@ class LoginController(private val scope: CoroutineScope) {
                     method = method,
                     qrKind = result.optString("qr_kind")
                         .ifEmpty { if (method == "shopeepay") "static" else "dynamic" },
+                    expiresAtMs = result.optLong("payment_link_expires_at_ms", 0L)
+                        .takeIf { it > 0 },
                 )
                 state = state.copy(
                     buyingPackageId = null,

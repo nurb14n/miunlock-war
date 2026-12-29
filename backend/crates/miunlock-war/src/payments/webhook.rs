@@ -589,6 +589,7 @@ struct ShopeePayResponse {
     qr_payload: Option<String>,
     /// "dynamic" | "static" | "payment_link" — jenis QR pada qr_payload.
     qr_kind: String,
+    payment_link_expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -670,6 +671,7 @@ async fn create_shopeepay_invoice(
                 credits: None,
                 qr_payload: None,
                 qr_kind: String::new(),
+                payment_link_expires_at_ms: None,
                 message: "Login diperlukan.".to_string(),
             });
         }
@@ -681,6 +683,7 @@ async fn create_shopeepay_invoice(
                 credits: None,
                 qr_payload: None,
                 qr_kind: String::new(),
+                payment_link_expires_at_ms: None,
                 message,
             });
         }
@@ -699,6 +702,7 @@ async fn create_shopeepay_invoice(
                 credits: None,
                 qr_payload: None,
                 qr_kind: String::new(),
+                payment_link_expires_at_ms: None,
                 message: "Metode pembayaran tidak dikenal.".to_string(),
             });
         }
@@ -719,6 +723,7 @@ async fn create_shopeepay_invoice(
             credits: None,
             qr_payload: None,
             qr_kind: String::new(),
+            payment_link_expires_at_ms: None,
             message: "Paket tidak ditemukan.".to_string(),
         });
     };
@@ -730,6 +735,7 @@ async fn create_shopeepay_invoice(
             credits: None,
             qr_payload: None,
             qr_kind: String::new(),
+            payment_link_expires_at_ms: None,
             message: "Paket tidak aktif.".to_string(),
         });
     }
@@ -742,38 +748,117 @@ async fn create_shopeepay_invoice(
         .await
     {
         Ok(invoice) => {
-            let (qr_payload, qr_kind) = if shopeepay_method {
+            let (qr_payload, qr_kind, payment_link_expires_at_ms) = if shopeepay_method {
                 // Payment Link resmi: nominal terkunci dan diterima aplikasi
-                // ShopeePay. Gagal (token/endpoint) -> fallback QR statis asli
-                // yang tetap bisa dibayar lewat ShopeePay (nominal manual).
+                // ShopeePay. Link yang masih berlaku dipakai ulang agar tidak
+                // dibuat baru tiap invoice dibuka; kedaluwarsa -> buat baru
+                // (validity 30 menit). Gagal -> fallback QR statis asli yang
+                // tetap bisa dibayar lewat ShopeePay (nominal manual).
                 let raw_static = state.app.config.payments.qris_static_payload.trim();
-                // Link sengaja pendek (30 menit): dibuat ulang tiap invoice
-                // dibuka/dibayar di aplikasi, jadi tidak pernah basi lama.
                 let validity_secs = 1_800u32;
-                let link_name = format!("Miunlock War #{}", invoice.id);
-                let description = format!(
-                    "Pembelian {} credit (invoice #{})",
-                    invoice.credits, invoice.id
-                );
-                match state
-                    .app
-                    .shopeepay
-                    .create_payment_link(
-                        &link_name,
-                        invoice.amount_idr,
-                        &description,
-                        validity_secs,
-                        true,
-                    )
-                    .await
-                {
-                    Ok(url) => (Some(url), "payment_link".to_string()),
-                    Err(error) => {
-                        tracing::warn!("pembuatan payment link gagal, fallback QR statis: {error}");
-                        if raw_static.is_empty() {
-                            (None, "static".to_string())
-                        } else {
-                            (Some(raw_static.to_string()), "static".to_string())
+                let now_ms = crate::store::now_ms();
+                let reusable = invoice
+                    .payment_link_expires_at_ms
+                    .filter(|exp| *exp > now_ms + 30_000)
+                    .zip(invoice.payment_link.clone());
+                if let Some((expires, link)) = reusable {
+                    let payload = invoice
+                        .payment_link_deeplink
+                        .clone()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(link);
+                    (Some(payload), "payment_link".to_string(), Some(expires))
+                } else {
+                    let link_name = format!("Miunlock War #{}", invoice.id);
+                    let description = format!(
+                        "Pembelian {} credit (invoice #{})",
+                        invoice.credits, invoice.id
+                    );
+                    match state
+                        .app
+                        .shopeepay
+                        .create_payment_link(
+                            &link_name,
+                            invoice.amount_idr,
+                            &description,
+                            validity_secs,
+                            true,
+                        )
+                        .await
+                    {
+                        Ok((checkout_url, link_expires_at_ms)) => {
+                            // Siapkan sesi bayar di server (landing + make-payment)
+                            // agar tombol di aplikasi langsung membuka aplikasi
+                            // ShopeePay/Shopee ke halaman pembayaran, tanpa
+                            // melewati halaman web checkout.
+                            let link_code = checkout_url
+                                .trim_end_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("");
+                            let customer_email = state
+                                .app
+                                .db
+                                .client_email(user_id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default();
+                            let customer_name = customer_email
+                                .split('@')
+                                .next()
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or("Pelanggan")
+                                .to_string();
+                            let (chosen_url, stored_deeplink) = match state
+                                .app
+                                .shopeepay
+                                .prepare_payment_link_app_open(
+                                    link_code,
+                                    &customer_name,
+                                    &customer_email,
+                                )
+                                .await
+                            {
+                                Ok(app_url) => (app_url.clone(), Some(app_url)),
+                                Err(error) => {
+                                    tracing::warn!(
+                                        "penyiapan sesi aplikasi payment link gagal, pakai link checkout: {error}"
+                                    );
+                                    (checkout_url.clone(), None)
+                                }
+                            };
+                            if let Err(error) = state
+                                .app
+                                .db
+                                .set_invoice_payment_link(
+                                    invoice.id,
+                                    &checkout_url,
+                                    stored_deeplink.as_deref(),
+                                    link_expires_at_ms,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    "gagal menyimpan payment link invoice {}: {error}",
+                                    invoice.id
+                                );
+                            }
+                            (
+                                Some(chosen_url),
+                                "payment_link".to_string(),
+                                Some(link_expires_at_ms),
+                            )
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "pembuatan payment link gagal, fallback QR statis: {error}"
+                            );
+                            if raw_static.is_empty() {
+                                (None, "static".to_string(), None)
+                            } else {
+                                (Some(raw_static.to_string()), "static".to_string(), None)
+                            }
                         }
                     }
                 }
@@ -782,15 +867,15 @@ async fn create_shopeepay_invoice(
                 // (nominal tertanam, diterima SeaBank/OVO/DANA/dll).
                 let raw = state.app.config.payments.qris_static_payload.trim();
                 if raw.is_empty() {
-                    (None, "dynamic".to_string())
+                    (None, "dynamic".to_string(), None)
                 } else {
                     match crate::payments::qris::to_dynamic(raw, invoice.amount_idr) {
-                        Ok(payload) => (Some(payload), "dynamic".to_string()),
+                        Ok(payload) => (Some(payload), "dynamic".to_string(), None),
                         Err(error) => {
                             tracing::warn!(
                                 "payload QRIS statis tidak valid, QR dinamis dilewati: {error}"
                             );
-                            (None, "dynamic".to_string())
+                            (None, "dynamic".to_string(), None)
                         }
                     }
                 }
@@ -802,6 +887,7 @@ async fn create_shopeepay_invoice(
                 credits: Some(invoice.credits),
                 qr_payload,
                 qr_kind,
+                payment_link_expires_at_ms,
                 message: format!(
                     "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
                     invoice.id, package.name, invoice.amount_idr
@@ -815,6 +901,7 @@ async fn create_shopeepay_invoice(
             credits: None,
             qr_payload: None,
             qr_kind: String::new(),
+            payment_link_expires_at_ms: None,
             message: format!("Gagal membuat invoice: {error}"),
         }),
     }

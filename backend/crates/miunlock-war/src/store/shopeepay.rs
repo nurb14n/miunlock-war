@@ -31,6 +31,9 @@ pub struct ShopeePayInvoice {
     pub paid_at_ms: Option<i64>,
     pub transaction_id: Option<String>,
     pub created_at_ms: i64,
+    pub payment_link: Option<String>,
+    pub payment_link_deeplink: Option<String>,
+    pub payment_link_expires_at_ms: Option<i64>,
 }
 
 impl Db {
@@ -97,7 +100,7 @@ impl Db {
     ) -> Result<Option<ShopeePayInvoice>, sqlx::Error> {
         sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices
              WHERE tg_user_id = ? AND package_id = ? AND status = 'pending'
                AND expires_at_ms > ?
@@ -117,7 +120,7 @@ impl Db {
     ) -> Result<Vec<ShopeePayInvoice>, sqlx::Error> {
         sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices
              WHERE tg_user_id = ? AND status = 'pending' AND expires_at_ms > ?
              ORDER BY id DESC",
@@ -136,7 +139,7 @@ impl Db {
     ) -> Result<Vec<ShopeePayInvoice>, sqlx::Error> {
         sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices
              WHERE tg_user_id = ? AND status = 'paid'
              ORDER BY paid_at_ms DESC LIMIT ?",
@@ -154,7 +157,7 @@ impl Db {
     ) -> Result<Option<ShopeePayInvoice>, sqlx::Error> {
         sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices
              WHERE amount_idr = ? AND status = 'pending' AND expires_at_ms > ?
              ORDER BY expires_at_ms ASC LIMIT 1",
@@ -175,7 +178,7 @@ impl Db {
 
         let invoice = sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices WHERE id = ?",
         )
         .bind(invoice_id)
@@ -266,6 +269,30 @@ impl Db {
         Ok(())
     }
 
+    /// Simpan payment link (+ deeplink aplikasi) yang dibuat untuk invoice.
+    pub async fn set_invoice_payment_link(
+        &self,
+        invoice_id: i64,
+        link: &str,
+        deeplink: Option<&str>,
+        expires_at_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE shopeepay_invoices
+             SET payment_link = ?, payment_link_deeplink = ?, payment_link_expires_at_ms = ?,
+                 updated_at_ms = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(link)
+        .bind(deeplink)
+        .bind(expires_at_ms)
+        .bind(now_ms())
+        .bind(invoice_id)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Ambil invoice per id.
     pub async fn shopeepay_invoice_by_id(
         &self,
@@ -273,7 +300,7 @@ impl Db {
     ) -> Result<Option<ShopeePayInvoice>, sqlx::Error> {
         sqlx::query_as::<_, ShopeePayInvoice>(
             "SELECT id, tg_user_id, package_id, credits, amount_idr, status,
-                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms
+                    expires_at_ms, paid_at_ms, transaction_id, created_at_ms, payment_link, payment_link_deeplink, payment_link_expires_at_ms
              FROM shopeepay_invoices WHERE id = ?",
         )
         .bind(id)
@@ -432,6 +459,33 @@ mod tests {
                 .status,
             "expired"
         );
+    }
+
+    #[tokio::test]
+    async fn stored_payment_link_roundtrips() {
+        let db = test_db().await;
+        let user = test_user(&db, 42).await;
+        let pkg = package(&db).await;
+        let inv = db
+            .create_shopeepay_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        assert!(inv.payment_link.is_none());
+
+        db.set_invoice_payment_link(
+            inv.id,
+            "https://shopeepay.co.id/checkout/ABC",
+            Some("https://app.shopeepay.co.id/u/pay_checkout"),
+            123_456,
+        )
+        .await
+        .unwrap();
+        let stored = db.shopeepay_invoice_by_id(inv.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.payment_link.as_deref(),
+            Some("https://shopeepay.co.id/checkout/ABC")
+        );
+        assert_eq!(stored.payment_link_expires_at_ms, Some(123_456));
     }
 
     #[tokio::test]

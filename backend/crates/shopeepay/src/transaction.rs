@@ -156,7 +156,7 @@ impl ShopeePayClient {
         description: &str,
         validity_secs: u32,
         require_email: bool,
-    ) -> Result<String> {
+    ) -> Result<(String, i64)> {
         if !self.is_configured() {
             return Err(Error::SessionDead("SHOPEEPAY_TOKEN belum diisi".into()));
         }
@@ -192,7 +192,92 @@ impl ShopeePayClient {
         if status == 401 {
             return Err(Error::SessionDead("401".to_string()));
         }
-        extract_payment_link(&parsed, status)
+        let fallback_expires_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64 + i64::from(validity_secs) * 1000)
+            .unwrap_or(0);
+        extract_payment_link(&parsed, status, fallback_expires_ms)
+    }
+
+    /// Siapkan deeplink aplikasi untuk payment link: panggil
+    /// `landing-page/get` lalu `make-payment` (API publik gateway
+    /// `api.gw.shopeepay.co.id`, tanpa header keamanan browser — terverifikasi
+    /// diterima server) dan kembalikan `cws_url` (universal link yang membuka
+    /// aplikasi ShopeePay/Shopee langsung ke halaman pemilihan pembayaran).
+    pub async fn prepare_payment_link_app_open(
+        &self,
+        link_code: &str,
+        customer_name: &str,
+        customer_email: &str,
+    ) -> Result<String> {
+        let device_id = device_id_for(link_code);
+        let meta = acquiring_meta(&device_id);
+
+        let landing = self
+            .post_acquiring(
+                "/acquiring/v1/payment-link/landing-page/get",
+                &json!({"data": {"link_sn": link_code}, "meta": meta}),
+            )
+            .await?;
+        let channel_data = wallet_channel_data(&landing).ok_or_else(|| Error::ApiError {
+            code: "no_wallet_channel".to_string(),
+            reason: "channel_data ShopeePay tidak ditemukan di landing-page".to_string(),
+        })?;
+
+        let made = self
+            .post_acquiring(
+                "/acquiring/v1/payment-link/make-payment",
+                &json!({
+                    "data": {
+                        "link_sn": link_code,
+                        "channel_data": channel_data,
+                        "channel_item_data": "",
+                        "customer_info": {
+                            "customer_name": customer_name,
+                            "customer_email": customer_email,
+                        },
+                    },
+                    "meta": meta,
+                }),
+            )
+            .await?;
+        extract_cws_url(&made)
+    }
+
+    async fn post_acquiring(&self, path: &str, body: &Value) -> Result<Value> {
+        let raw = serde_json::to_string(body).map_err(|_| Error::InvalidJson)?;
+        let response = self
+            .http
+            .post(format!("https://api.gw.shopeepay.co.id{path}"))
+            .header("Content-Type", "application/json")
+            .header("Origin", "https://shopeepay.co.id")
+            .header("Referer", "https://shopeepay.co.id/")
+            .header("X-SOURCE", "web")
+            .header("X-Client-Id", "web")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            )
+            .body(raw)
+            .send()
+            .await
+            .map_err(Error::Http)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidJson)?;
+        let code = parsed.get("code").and_then(Value::as_i64);
+        if (200..300).contains(&status) && code == Some(0) {
+            return Ok(parsed);
+        }
+        Err(Error::ApiError {
+            code: code.map_or_else(|| status.to_string(), |c| c.to_string()),
+            reason: parsed
+                .get("msg")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
     }
 
     async fn post_payment(&self, path: &str, payload: Value) -> Result<Value> {
@@ -310,7 +395,11 @@ fn payment_link_body(
     .ok()
 }
 
-fn extract_payment_link(parsed: &Value, http_status: u16) -> Result<String> {
+fn extract_payment_link(
+    parsed: &Value,
+    http_status: u16,
+    fallback_expires_ms: i64,
+) -> Result<(String, i64)> {
     let code = parsed.get("code").cloned().unwrap_or(Value::Null);
     let code_text = match &code {
         Value::Number(number) => number.to_string(),
@@ -327,7 +416,14 @@ fn extract_payment_link(parsed: &Value, http_status: u16) -> Result<String> {
         .unwrap_or_default()
         .to_string();
     if (200..300).contains(&http_status) && code_text == "0" && !link.is_empty() {
-        return Ok(link);
+        let expires_ms = parsed
+            .get("data")
+            .and_then(|data| data.get("link_expire_time"))
+            .and_then(Value::as_i64)
+            .map(|secs| secs * 1000)
+            .filter(|ms| *ms > 0)
+            .unwrap_or(fallback_expires_ms);
+        return Ok((link, expires_ms));
     }
     Err(Error::ApiError {
         code: if code_text.is_empty() {
@@ -341,6 +437,72 @@ fn extract_payment_link(parsed: &Value, http_status: u16) -> Result<String> {
             .unwrap_or_default()
             .to_string(),
     })
+}
+
+/// Device id stabil per link (32 hex) untuk meta panggilan acquiring.
+fn device_id_for(link_code: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut h1 = DefaultHasher::new();
+    link_code.hash(&mut h1);
+    now_ms.hash(&mut h1);
+    let mut h2 = DefaultHasher::new();
+    now_ms.hash(&mut h2);
+    link_code.hash(&mut h2);
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
+}
+
+fn acquiring_meta(device_id: &str) -> Value {
+    json!({
+        "os": 2,
+        "device_id": device_id,
+        "language": "id",
+        "source": "web",
+        "arch": 3,
+        "client_type": 2,
+        "device_brand": "",
+        "device_os": 2,
+        "sz_blackbox": "",
+        "domain": "shopeepay",
+        "app_version": "",
+        "rn_version": "",
+    })
+}
+
+/// `channel_data` milik channel ShopeePay (8013100) dari respons landing.
+fn wallet_channel_data(landing: &Value) -> Option<String> {
+    let channels = landing.get("data")?.get("cws_channels")?.as_array()?;
+    channels.iter().find_map(|channel| {
+        if channel.get("channel_id").and_then(Value::as_i64) == Some(8013100) {
+            channel
+                .get("channel_data")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    })
+}
+
+fn extract_cws_url(made: &Value) -> Result<String> {
+    let url = made
+        .get("data")
+        .and_then(|data| data.get("cws_url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if url.is_empty() {
+        return Err(Error::ApiError {
+            code: "no_cws_url".to_string(),
+            reason: "cws_url kosong di respons make-payment".to_string(),
+        });
+    }
+    Ok(url)
 }
 
 fn normalize(raw: &Value) -> Option<ShopeePayTransaction> {
@@ -452,15 +614,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_payment_link(&parsed, 200).unwrap(),
-            "https://shopeepay.co.id/checkout/SPcontoh"
+            extract_payment_link(&parsed, 200, 0).unwrap(),
+            (
+                "https://shopeepay.co.id/checkout/SPcontoh".to_string(),
+                1_798_530_558_000
+            )
         );
         let dead: Value =
             serde_json::from_str("{\"code\":200020,\"msg\":\"invalid token\"}").unwrap();
         assert!(matches!(
-            extract_payment_link(&dead, 200),
+            extract_payment_link(&dead, 200, 0),
             Err(Error::SessionDead(_))
         ));
+    }
+
+    #[test]
+    fn wallet_channel_data_and_cws_url_extraction() {
+        let landing: Value = serde_json::from_str(
+            "{\"code\":0,\"data\":{\"cws_channels\":[{\"channel_id\":8002601,\"channel_data\":\"lain\"},{\"channel_id\":8013100,\"channel_data\":\"blob-wallet\"}]}}",
+        )
+        .unwrap();
+        assert_eq!(
+            wallet_channel_data(&landing).as_deref(),
+            Some("blob-wallet")
+        );
+
+        let made: Value = serde_json::from_str(
+            "{\"code\":0,\"data\":{\"cws_url\":\"https://app.shopeepay.co.id/u/pay_checkout?type=start\"}}",
+        )
+        .unwrap();
+        assert_eq!(
+            extract_cws_url(&made).unwrap(),
+            "https://app.shopeepay.co.id/u/pay_checkout?type=start"
+        );
+        assert_eq!(device_id_for("SPENp2HoKhcRY").len(), 32);
     }
 
     #[test]
