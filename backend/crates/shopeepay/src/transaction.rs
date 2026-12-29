@@ -203,7 +203,7 @@ impl ShopeePayClient {
             return Ok(parsed);
         }
 
-        if INVALID_TOKEN_CODES.contains(&code.as_str()) {
+        if status == 401 || INVALID_TOKEN_CODES.contains(&code.as_str()) {
             return Err(Error::SessionDead(code));
         }
         Err(Error::ApiError { code, reason })

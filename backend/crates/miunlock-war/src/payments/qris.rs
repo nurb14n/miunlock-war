@@ -4,7 +4,8 @@
 //! pembayaran pembeli menampilkan nominal yang sudah terisi dan tidak bisa
 //! diubah manual. Perubahan dari payload statis:
 //! - tag `01` diubah `11` (statis) menjadi `12` (dinamis),
-//! - tag `54` disisipkan berisi nominal (rupiah utuh, tanpa desimal),
+//! - tag `54` disisipkan berisi nominal berformat desimal gaya generator
+//!   resmi ShopeePay (`30047.00`), bukan integer polos,
 //! - CRC16-CCITT (tag `63`) dihitung ulang.
 
 /// Error konversi payload QRIS.
@@ -108,7 +109,7 @@ pub fn to_dynamic(payload: &str, amount_idr: i64) -> Result<String, QrisError> {
     validate_static(payload)?;
     let fields = parse_fields(payload)?;
 
-    let amount = amount_idr.to_string();
+    let amount = format!("{amount_idr}.00");
     let mut out = String::with_capacity(payload.len() + 16);
     let mut inserted = false;
     for (id, value) in &fields {
@@ -160,7 +161,7 @@ mod tests {
         let dynamic = to_dynamic(STATIC, 75_000).unwrap();
         let fields = parse_fields(&dynamic).unwrap();
         assert_eq!(field(&fields, "01"), Some("12"));
-        assert_eq!(field(&fields, "54"), Some("75000"));
+        assert_eq!(field(&fields, "54"), Some("75000.00"));
         assert_eq!(field(&fields, "59"), Some("TOKO DEMO QR"));
         assert_eq!(validate_static(&dynamic), Ok(()));
     }
@@ -175,7 +176,7 @@ mod tests {
             1,
             "tidak boleh ada tag 54 ganda"
         );
-        assert_eq!(field(&fields, "54"), Some("25000"));
+        assert_eq!(field(&fields, "54"), Some("25000.00"));
         assert_eq!(validate_static(&twice), Ok(()));
     }
 

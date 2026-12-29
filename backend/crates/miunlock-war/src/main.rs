@@ -70,6 +70,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(miunlock_war::payments::poller::run(
         poller_db,
         poller_client,
+        bot.clone(),
+        state.config.security.admin_user_ids.clone(),
     ));
 
     // Pemantau rilis APK: umumkan versi baru ke channel bila dikonfigurasi.

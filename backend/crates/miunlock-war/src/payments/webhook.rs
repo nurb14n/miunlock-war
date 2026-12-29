@@ -940,8 +940,9 @@ mod tests {
             dynamic.contains("010212"),
             "tag 01 harus dinamis: {dynamic}"
         );
+        let amount_text = format!("{amount}.00");
         assert!(
-            dynamic.contains(&format!("54{:02}{amount}", amount.to_string().len())),
+            dynamic.contains(&format!("54{:02}{amount_text}", amount_text.len())),
             "tag 54 harus berisi nominal invoice: {dynamic}"
         );
         assert_eq!(response.static_qr_payload.as_deref(), Some(STATIC));
