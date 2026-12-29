@@ -1,6 +1,12 @@
 package id.miwar.login
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.content.ContentValues
 import android.graphics.Color as AndroidColor
@@ -1267,14 +1273,54 @@ private fun BuyCreditCard(controller: LoginController) {
                         }
                         var savedNote by remember(payload) { mutableStateOf<String?>(null) }
                         val bmp = qrBitmap
-                        if (bmp != null) {
+                        if (invoice.qrKind == "payment_link") {
                             Text(
-                                when (invoice.qrKind) {
-                                    "static" -> "Pindai QR ini dengan aplikasi ShopeePay, " +
+                                "Tap tombol di bawah untuk melanjutkan pembayaran " +
+                                    "di aplikasi ShopeePay. Nominal sudah terisi:",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                payload,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    savedNote = openPaymentLink(context, payload)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Lanjut Pembayaran")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard =
+                                        context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                            as ClipboardManager
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("Payment link", payload),
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Link disalin",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    savedNote = "Link disalin ke clipboard."
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Salin Link")
+                            }
+                        } else if (bmp != null) {
+                            Text(
+                                if (invoice.qrKind == "static") {
+                                    "Pindai QR ini dengan aplikasi ShopeePay, " +
                                         "lalu masukkan nominal di atas manual:"
-                                    "payment_link" -> "Pindai QR ini dengan ShopeePay \u2014 " +
-                                        "link pembayaran akan terbuka dengan nominal terisi:"
-                                    else -> "Pindai QRIS ini \u2014 nominal sudah terisi:"
+                                } else {
+                                    "Pindai QRIS ini \u2014 nominal sudah terisi:"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
@@ -1293,15 +1339,6 @@ private fun BuyCreditCard(controller: LoginController) {
                                     )
                                 }
                             }
-                            if (invoice.qrKind == "payment_link") {
-                                Text(
-                                    payload,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
                             OutlinedButton(
                                 onClick = {
                                     savedNote = saveQrisToGallery(
@@ -1315,13 +1352,13 @@ private fun BuyCreditCard(controller: LoginController) {
                             ) {
                                 Text("Unduh QR")
                             }
-                            savedNote?.let { note ->
-                                Text(
-                                    note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        }
+                        savedNote?.let { note ->
+                            Text(
+                                note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     Text(
@@ -1367,6 +1404,29 @@ private fun qrisAndroidBitmap(payload: String, size: Int = 800): Bitmap? = try {
     bitmap
 } catch (_: Exception) {
     null
+}
+
+/**
+ * Buka link pembayaran: utamakan aplikasi ShopeePay/Shopee bila terinstall
+ * (halaman checkout langsung terbuka dengan nominal terisi), jatuh ke
+ * browser bila tidak ada. Mengembalikan pesan error, null bila berhasil.
+ */
+private fun openPaymentLink(context: Context, url: String): String? {
+    val uri = Uri.parse(url)
+    for (pkg in listOf("com.shopeepay.id", "com.shopee.id")) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
+            return null
+        } catch (_: ActivityNotFoundException) {
+            continue
+        }
+    }
+    return try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        null
+    } catch (_: Exception) {
+        "Tidak ada aplikasi untuk membuka link."
+    }
 }
 
 /** Simpan gambar QRIS ke Galeri (Pictures/Miunlock War) agar bisa dipindai dari ewallet lain. */
