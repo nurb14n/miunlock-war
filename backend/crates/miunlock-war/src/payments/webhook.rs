@@ -747,8 +747,9 @@ async fn create_shopeepay_invoice(
                 // ShopeePay. Gagal (token/endpoint) -> fallback QR statis asli
                 // yang tetap bisa dibayar lewat ShopeePay (nominal manual).
                 let raw_static = state.app.config.payments.qris_static_payload.trim();
-                let validity_secs = ((invoice.expires_at_ms - crate::store::now_ms()) / 1000)
-                    .clamp(60, 86_400) as u32;
+                // Link sengaja pendek (30 menit): dibuat ulang tiap invoice
+                // dibuka/dibayar di aplikasi, jadi tidak pernah basi lama.
+                let validity_secs = 1_800u32;
                 let link_name = format!("Miunlock War #{}", invoice.id);
                 let description = format!(
                     "Pembelian {} credit (invoice #{})",
