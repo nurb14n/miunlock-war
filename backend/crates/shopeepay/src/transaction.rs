@@ -294,8 +294,10 @@ fn payment_link_body(
             "link_type": 1,
             "validity_period": validity_secs,
             "link_max_num_of_payments": 1,
+            // API menolak false pada customer_name (99802) dan menolak
+            // objek yang dihilangkan; telepon/alamat boleh false.
             "required_customer_data": {
-                "customer_name": false,
+                "customer_name": true,
                 "phone_number": false,
                 "email_address": require_email,
                 "shipping_address": false,
@@ -434,6 +436,7 @@ mod tests {
         assert_eq!(data["link_type"], 1);
         assert_eq!(data["validity_period"], 1800);
         assert_eq!(data["link_max_num_of_payments"], 1);
+        assert_eq!(data["required_customer_data"]["customer_name"], true);
         assert_eq!(data["required_customer_data"]["email_address"], true);
         assert_eq!(data["required_customer_data"]["shipping_address"], false);
         assert_eq!(data["merchant_id"], 25_072_825);
