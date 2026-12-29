@@ -1,12 +1,9 @@
 package id.miwar.login
 
 import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import android.graphics.Bitmap
 import android.content.ContentValues
 import android.graphics.Color as AndroidColor
@@ -80,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -1267,11 +1265,33 @@ private fun BuyCreditCard(controller: LoginController) {
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
                     )
+                    var linkExpired by remember(invoice.invoiceId) { mutableStateOf(false) }
                     invoice.expiresAtMs?.let { expires ->
+                        var nowMs by remember(expires) {
+                            mutableLongStateOf(System.currentTimeMillis())
+                        }
+                        LaunchedEffect(expires) {
+                            while (true) {
+                                nowMs = System.currentTimeMillis()
+                                linkExpired = nowMs >= expires
+                                if (linkExpired) break
+                                delay(1_000)
+                            }
+                        }
+                        val remainingMs = (expires - nowMs).coerceAtLeast(0)
                         Text(
-                            "Link berlaku hingga ${formatExpiry(expires)} (GMT+7)",
+                            if (remainingMs == 0L) {
+                                "Link sudah kedaluwarsa"
+                            } else {
+                                "Link berlaku hingga ${formatExpiry(expires)} (GMT+7) " +
+                                    "\u2022 sisa ${formatRemaining(remainingMs)}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (remainingMs == 0L) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1302,28 +1322,10 @@ private fun BuyCreditCard(controller: LoginController) {
                                 onClick = {
                                     savedNote = openPaymentLink(context, payload)
                                 },
+                                enabled = !linkExpired,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Lanjut Pembayaran")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val clipboard =
-                                        context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                            as ClipboardManager
-                                    clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("Payment link", payload),
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        "Link disalin",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    savedNote = "Link disalin ke clipboard."
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Salin Link")
                             }
                         } else if (bmp != null) {
                             Text(
@@ -1493,6 +1495,11 @@ private fun saveQrisToGallery(
 }
 
 // Waktu transaksi memakai GMT+7 (WIB); GMT+8 hanya untuk jadwal war.
+private fun formatRemaining(remainingMs: Long): String {
+    val totalSeconds = remainingMs / 1_000
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
 private fun formatExpiry(epochMs: Long): String {
     val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale("id", "ID"))
     fmt.timeZone = java.util.TimeZone.getTimeZone("GMT+7")
