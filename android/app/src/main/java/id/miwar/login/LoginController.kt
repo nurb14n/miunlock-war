@@ -41,7 +41,6 @@ data class PendingInvoiceUi(
     val amountIdr: Long,
     val creditsBefore: Long,
     val qrPayload: String? = null,
-    val method: String = "other",
     val qrKind: String = "dynamic",
     val expiresAtMs: Long? = null,
 )
@@ -242,8 +241,8 @@ class LoginController(private val scope: CoroutineScope) {
         }
     }
 
-    /** Buat invoice ShopeePay untuk satu paket lalu pantau pembayarannya. */
-    fun buyPackage(pkg: CreditPackageUi, method: String) {
+    /** Buat invoice + charge Mockara Gateway untuk satu paket lalu pantau pembayarannya. */
+    fun buyPackage(pkg: CreditPackageUi) {
         val current = state
         if (current.authToken.isBlank() || current.buyingPackageId != null) return
         val creditsBefore = current.credits
@@ -256,9 +255,8 @@ class LoginController(private val scope: CoroutineScope) {
         scope.launch {
             val body = JSONObject()
                 .put("package_id", pkg.id)
-                .put("method", method)
                 .toString()
-            val response = authorizedCall(current.authToken, "/v1/pay/shopeepay", body)
+            val response = authorizedCall(current.authToken, "/v1/pay/mockara", body)
             val result = try {
                 JSONObject(response)
             } catch (_: Exception) {
@@ -276,12 +274,9 @@ class LoginController(private val scope: CoroutineScope) {
                     creditsBefore = creditsBefore,
                     qrPayload = result.optString("qr_payload")
                         .takeIf { it.isNotEmpty() },
-                    method = method,
-                    qrKind = result.optString("qr_kind")
-                        .ifEmpty { if (method == "shopeepay") "static" else "dynamic" },
-                    expiresAtMs = result.optLong("payment_link_expires_at_ms", 0L)
-                        .takeIf { it > 0 }
-                        ?: result.optLong("invoice_expires_at_ms", 0L).takeIf { it > 0 },
+                    qrKind = result.optString("qr_kind").ifEmpty { "dynamic" },
+                    expiresAtMs = result.optLong("invoice_expires_at_ms", 0L)
+                        .takeIf { it > 0 },
                 )
                 state = state.copy(
                     buyingPackageId = null,

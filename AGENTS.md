@@ -29,6 +29,6 @@
 - War engine ada di `miunlock-war::war`: `scheduler` menahan credit saat `/war <label>` lalu spawn task, `runner` menghitung waktu kirim dari NTP + `Instant` + RTT TCP. Aritmetika GMT+8 murni ada di `miunlock-war-core::time` (offset tetap, tanpa DST).
 - Task war hanya hidup di memori: restart proses meninggalkan `war_runs` berstatus `reserved/sent/unknown` dan credit tertahan sampai rekonsiliasi dibuat. Jangan menganggap war otomatis lanjut setelah restart.
 - SQLite: WAL, foreign key, busy timeout 5 dtk. Satu instance bot per database.
-- Pembayaran Midtrans ada di `miunlock-war::payments`: charge QRIS, cancel, status otoritatif, dan webhook `POST /v1/paymentNotification`. Signature SHA-512 wajib diverifikasi, body tidak boleh dipercaya tanpa fetch status. Kredit credit idempoten lewat key `payment:{payment_id}`.
+- Pembayaran via Mockara Gateway (proxy Midtrans Core API QRIS): crate `mockara` (client) + `miunlock-war::payments` (endpoint `/v1/pay/mockara`, poller 15 dtk). Charge lewat `POST /v1/qris/charges`, korelasi transaksi lewat `order_id` (format `mw-<invoice_id>`), status sinkron lewat `GET /v1/transactions/{order_id}?sync=true`. Kredensial: env `MOCKARA_API_KEY` + `MOCKARA_BASE_URL`.
 - Artefak deploy ada di `backend/deploy/` (systemd, env contoh, Caddyfile, README).
 - Tidak ada `.unwrap()` di jalur produksi.

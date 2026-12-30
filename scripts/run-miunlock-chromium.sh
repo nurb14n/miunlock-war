@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Jalankan Chromium GUI (Termux:X11) dengan remote debugging untuk
-# menangkap request pembuatan Payment Link ShopeePay Partner.
+# menangkap request pembayaran via Mockara Gateway (QRIS charge).
 # Jalankan dari sesi Termux BARU (jangan dari sesi yang menjalankan bot):
 #   bash scripts/run-miunlock-chromium.sh
 export DISPLAY=:1

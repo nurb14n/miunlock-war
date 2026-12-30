@@ -139,16 +139,12 @@ pub enum UnknownRefundPolicy {
 pub struct PaymentsConfig {
     /// Alamat bind webhook; publikasikan lewat reverse proxy.
     pub webhook_bind: String,
-    /// Payload QRIS statis merchant (EMVCo). Bila terisi, invoice
-    /// dikonversi menjadi QR dinamis bernominal; kosong = nonaktif.
-    pub qris_static_payload: String,
 }
 
 impl Default for PaymentsConfig {
     fn default() -> Self {
         Self {
             webhook_bind: "127.0.0.1:8081".to_string(),
-            qris_static_payload: String::new(),
         }
     }
 }

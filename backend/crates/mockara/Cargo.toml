@@ -1,14 +1,15 @@
 [package]
-name = "shopeepay"
+name = "mockara"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Client + parser API transaksi ShopeePay Partner (QRIS statis, polling)"
+description = "Client API Mockara Gateway (Midtrans Core API QRIS via proxy multi-project)"
 
 [dependencies]
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

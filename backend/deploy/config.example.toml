@@ -30,7 +30,6 @@ refund_on_unknown = "reconcile"   # refund hanya jika STATE_URL tidak menunjukka
 
 [payments]
 webhook_bind   = "127.0.0.1:8081"   # publikasikan lewat reverse proxy
-qris_static_payload = ""   # payload QRIS statis EMVCo; kosong = QR dinamis nonaktif
 
 [notify]
 telegram_channel = ""   # "@username" atau "-100..."; kosong = nonaktif

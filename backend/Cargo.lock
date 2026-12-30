@@ -1414,12 +1414,12 @@ dependencies = [
  "micommunity",
  "migate",
  "miunlock-war-core",
+ "mockara",
  "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "shopeepay",
  "sqlx",
  "subtle",
  "teloxide",
@@ -1433,6 +1433,16 @@ dependencies = [
 [[package]]
 name = "miunlock-war-core"
 version = "0.1.0"
+
+[[package]]
+name = "mockara"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "nu-ansi-term"
@@ -2224,15 +2234,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "shopeepay"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "serde_json",
- "thiserror",
-]
 
 [[package]]
 name = "signal-hook-registry"

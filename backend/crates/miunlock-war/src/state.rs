@@ -7,7 +7,7 @@ use migate::SessionStore;
 use crate::config::Config;
 use crate::pairing::PairingStore;
 use crate::store::Db;
-use shopeepay::ShopeePayClient;
+use mockara::MockaraClient;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,7 +15,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub sessions: Arc<SessionStore>,
     pub pairings: Arc<PairingStore>,
-    pub shopeepay: Arc<ShopeePayClient>,
+    pub mockara: Arc<MockaraClient>,
 }
 
 #[cfg(test)]
@@ -29,7 +29,7 @@ pub(crate) mod test_support {
     use crate::config::Config;
     use crate::pairing::PairingStore;
     use crate::store::Db;
-    use shopeepay::ShopeePayClient;
+    use mockara::MockaraClient;
 
     /// Direktori sementara yang dibersihkan saat drop.
     pub(crate) struct TempDir(PathBuf);
@@ -64,7 +64,10 @@ pub(crate) mod test_support {
                 config: Arc::new(Config::default()),
                 sessions: Arc::new(SessionStore::new(dir.join("sessions"), &[0u8; 32])),
                 pairings: Arc::new(PairingStore::default()),
-                shopeepay: Arc::new(ShopeePayClient::new("".to_string())),
+                mockara: Arc::new(MockaraClient::new(
+                    "http://localhost".to_string(),
+                    "".to_string(),
+                )),
             }
         }
     }

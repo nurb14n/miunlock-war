@@ -30,7 +30,6 @@ refund_on_unknown = "reconcile"
 
 [payments]
 webhook_bind   = "0.0.0.0:8081"
-qris_static_payload = ""   # payload QRIS statis EMVCo; kosong = QR dinamis nonaktif
 
 [notify]
 telegram_channel = ""   # diisi di VPS: id channel Miunlock Community

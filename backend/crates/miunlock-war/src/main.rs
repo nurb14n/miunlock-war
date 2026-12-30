@@ -9,7 +9,7 @@ use miunlock_war::pairing::PairingStore;
 use miunlock_war::secrets::session_key_from_env;
 use miunlock_war::state::AppState;
 use miunlock_war::store::Db;
-use shopeepay::ShopeePayClient;
+use mockara::MockaraClient;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(config),
         sessions: Arc::new(sessions),
         pairings: Arc::new(PairingStore::default()),
-        shopeepay: Arc::new(ShopeePayClient::from_env()),
+        mockara: Arc::new(MockaraClient::from_env()),
     });
 
     let bot = teloxide::Bot::from_env();
@@ -64,9 +64,9 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Poller transaksi ShopeePay: match ke invoice → kredit otomatis.
+    // Poller transaksi Mockara Gateway: match ke invoice → kredit otomatis.
     let poller_db = state.db.clone();
-    let poller_client = state.shopeepay.clone();
+    let poller_client = state.mockara.clone();
     tokio::spawn(miunlock_war::payments::poller::run(
         poller_db,
         poller_client,
