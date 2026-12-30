@@ -1115,6 +1115,7 @@ private fun BuyCreditCard(controller: LoginController) {
     val busy = state.loading || state.dashboardLoading
     val haptic = LocalHapticFeedback.current
     var buyTarget by remember { mutableStateOf<CreditPackageUi?>(null) }
+    var cancelTarget by remember { mutableStateOf<PendingInvoiceServerUi?>(null) }
 
     AppCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1125,7 +1126,7 @@ private fun BuyCreditCard(controller: LoginController) {
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                "Bayar via QRIS (Mockara Gateway). Credit masuk otomatis setelah pembayaran terdeteksi.",
+                "Bayar pakai QRIS. Credit masuk otomatis setelah pembayaran terdeteksi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1192,7 +1193,7 @@ private fun BuyCreditCard(controller: LoginController) {
 
             if (state.pendingInvoices.isNotEmpty()) {
                 Text(
-                    "Invoice pending",
+                    "Menunggu pembayaran",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1202,15 +1203,16 @@ private fun BuyCreditCard(controller: LoginController) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Invoice #${inv.invoiceId} · ${formatRupiah(inv.amountIdr)}")
+                            Text("${formatRupiah(inv.amountIdr)} · ${inv.credits} credit")
                             Text(
-                                "${inv.credits} credit" + (inv.orderId?.let { " · $it" } ?: ""),
+                                inv.expiresAtMs?.let { "Berlaku sampai ${formatExpiry(it)}" }
+                                    ?: "Menunggu konfirmasi pembayaran",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        TextButton(onClick = { controller.cancelPendingInvoice(inv.invoiceId) }) {
-                            Text("Batal")
+                        TextButton(onClick = { cancelTarget = inv }) {
+                            Text("Batalkan")
                         }
                     }
                 }
@@ -1218,34 +1220,62 @@ private fun BuyCreditCard(controller: LoginController) {
         }
     }
 
+    cancelTarget?.let { inv ->
+        AlertDialog(
+            onDismissRequest = { cancelTarget = null },
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text("Batalkan pembayaran?") },
+            text = {
+                Text(
+                    "Pembayaran ${formatRupiah(inv.amountIdr)} untuk ${inv.credits} credit akan dibatalkan.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = inv.invoiceId
+                        cancelTarget = null
+                        controller.cancelPendingInvoice(id)
+                    },
+                ) {
+                    Text("Ya, batalkan", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelTarget = null }) { Text("Kembali") }
+            },
+        )
+    }
+
     buyTarget?.let { pkg ->
         AlertDialog(
             onDismissRequest = { buyTarget = null },
             shape = MaterialTheme.shapes.extraLarge,
-            title = { Text("Pilih metode pembayaran") },
+            title = { Text("Konfirmasi pembelian") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Paket ${pkg.name} \u00b7 ${formatRupiah(pkg.priceIdr)}",
+                        "${pkg.name} \u00b7 ${pkg.credits} credit",
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Button(
-                        onClick = {
-                            buyTarget = null
-                            controller.buyPackage(pkg)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Buat Invoice + QR")
-                    }
                     Text(
-                        "QRIS dinamis dari Mockara Gateway \u2014 nominal sudah terisi.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Total ${formatRupiah(pkg.priceIdr)}. QRIS akan dibuat dengan nominal yang sudah terisi.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
             confirmButton = {
+                Button(
+                    onClick = {
+                        buyTarget = null
+                        controller.buyPackage(pkg)
+                    },
+                ) {
+                    Text("Lanjut bayar")
+                }
+            },
+            dismissButton = {
                 TextButton(onClick = { buyTarget = null }) { Text("Batal") }
             },
         )
@@ -1255,19 +1285,20 @@ private fun BuyCreditCard(controller: LoginController) {
         AlertDialog(
             onDismissRequest = { controller.dismissPendingInvoice() },
             shape = MaterialTheme.shapes.extraLarge,
-            title = { Text("Bayar Invoice") },
+            title = { Text("Pembayaran") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Paket ${invoice.packageName} (+${invoice.credits} credit)",
+                        "${invoice.packageName} \u00b7 ${invoice.credits} credit",
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Bayar tepat nominal ini:",
+                        "Scan QRIS berikut, nominal sudah terisi otomatis.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         formatRupiah(invoice.amountIdr),
@@ -1292,10 +1323,9 @@ private fun BuyCreditCard(controller: LoginController) {
                         val remainingMs = (expires - nowMs).coerceAtLeast(0)
                         Text(
                             if (remainingMs == 0L) {
-                                "Masa berlaku habis"
+                                "Waktu pembayaran habis"
                             } else {
-                                "Berlaku hingga ${formatExpiry(expires)} (GMT+7) " +
-                                    "\u2022 sisa ${formatRemaining(remainingMs)}"
+                                "Berlaku sampai ${formatExpiry(expires)} \u00b7 sisa ${formatRemaining(remainingMs)}"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (remainingMs == 0L) {
@@ -1316,9 +1346,11 @@ private fun BuyCreditCard(controller: LoginController) {
                         if (bmp != null) {
 
                             Text(
-                                "Pindai QRIS ini \u2014 nominal sudah terisi:",
+                                "Scan QR untuk membayar",
                                 style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                             Box(
                                 modifier = Modifier.fillMaxWidth(),

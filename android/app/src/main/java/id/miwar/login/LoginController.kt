@@ -261,8 +261,7 @@ class LoginController(private val scope: CoroutineScope) {
         scope.launch {
             val response = authorizedCall(token, "/v1/invoices/pending", null)
             val result = try { JSONObject(response) } catch (_: Exception) { null }
-            val ok = result?.optBoolean("ok") == true
-            val list = if (ok && result != null) {
+            val list = if (result?.optBoolean("ok") == true) {
                 val arr = result.optJSONArray("invoices")
                 val items = mutableListOf<PendingInvoiceServerUi>()
                 if (arr != null) {
