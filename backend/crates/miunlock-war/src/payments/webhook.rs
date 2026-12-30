@@ -5,15 +5,20 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 use axum::routing::{get, post};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use teloxide::prelude::*;
 
 use crate::state::AppState;
 use miunlock_war_core::time::format_gmt8;
+
+type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone)]
 struct WebhookState {
@@ -35,6 +40,9 @@ pub async fn serve(bind: &str, app: Arc<AppState>, bot: Bot) -> Result<()> {
         .route("/v1/account/rename", post(rename_account))
         .route("/v1/account/remove", post(remove_account))
         .route("/v1/pay/mockara", post(create_mockara_invoice))
+        .route("/v1/invoices/pending", get(list_pending_invoices))
+        .route("/v1/invoices/cancel", post(cancel_pending_invoice))
+        .route("/v1/webhooks/mockara", post(mockara_webhook))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(WebhookState { app, bot });
 
@@ -649,11 +657,267 @@ async fn list_client_packages(
     }
 }
 
+#[derive(Debug, Serialize)]
+struct PendingInvoiceView {
+    invoice_id: i64,
+    package_id: i64,
+    credits: i64,
+    amount_idr: i64,
+    status: String,
+    expires_at_ms: i64,
+    order_id: Option<String>,
+    qr_string: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct PendingInvoicesResponse {
+    ok: bool,
+    message: String,
+    invoices: Vec<PendingInvoiceView>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CancelInvoiceRequest {
+    invoice_id: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct CancelInvoiceResponse {
+    ok: bool,
+    message: String,
+}
+
+fn verify_mockara_signature(
+    secret: &str,
+    timestamp: &str,
+    body: &[u8],
+    signature_header: &str,
+) -> bool {
+    if secret.is_empty() || timestamp.is_empty() || signature_header.is_empty() {
+        return false;
+    }
+    let sig = signature_header
+        .strip_prefix("sha256=")
+        .unwrap_or(signature_header);
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(timestamp.as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let expected = hex::encode(mac.finalize().into_bytes());
+    // constant-time compare
+    if expected.len() != sig.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (a, b) in expected.bytes().zip(sig.bytes()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+async fn mockara_webhook(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Json<serde_json::Value> {
+    let secret = std::env::var("MOCKARA_WEBHOOK_SECRET").unwrap_or_default();
+    let timestamp = headers
+        .get("x-mockara-timestamp")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let signature = headers
+        .get("x-mockara-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    if !verify_mockara_signature(&secret, timestamp, &body, signature) {
+        tracing::warn!("webhook mockara ditolak: signature tidak valid");
+        return Json(serde_json::json!({"ok": false, "error": "invalid signature"}));
+    }
+
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return Json(serde_json::json!({"ok": false, "error": "invalid json"})),
+    };
+
+    let order_id = payload
+        .get("project_order_id")
+        .or_else(|| payload.get("order_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let status = payload.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    let tx_id = payload
+        .get("transaction_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if order_id.is_empty() {
+        return Json(serde_json::json!({"ok": true, "ignored": "missing order_id"}));
+    }
+
+    if status != "settlement" {
+        return Json(serde_json::json!({"ok": true, "ignored": status}));
+    }
+
+    match state.app.db.payment_invoice_by_order_id(order_id).await {
+        Ok(Some(invoice)) => {
+            if invoice.status == "pending" {
+                let transaction_id = if tx_id.is_empty() { order_id } else { tx_id };
+                if let Err(error) = state
+                    .app
+                    .db
+                    .mark_payment_seen(transaction_id, invoice.amount_idr, Some(invoice.id))
+                    .await
+                {
+                    tracing::warn!("webhook mockara: gagal mark seen: {error}");
+                }
+                if let Err(error) = state
+                    .app
+                    .db
+                    .mark_invoice_paid(invoice.id, transaction_id)
+                    .await
+                {
+                    tracing::warn!("webhook mockara: gagal mark paid: {error}");
+                    return Json(serde_json::json!({"ok": false, "error": "db error"}));
+                }
+                tracing::info!(
+                    "webhook mockara: invoice {} lunas via webhook (order {})",
+                    invoice.id,
+                    order_id
+                );
+            }
+        }
+        Ok(None) => {
+            tracing::warn!("webhook mockara: order {} tidak cocok invoice", order_id);
+        }
+        Err(error) => {
+            tracing::warn!("webhook mockara: db error: {error}");
+            return Json(serde_json::json!({"ok": false, "error": "db error"}));
+        }
+    }
+
+    Json(serde_json::json!({"ok": true}))
+}
+
+async fn list_pending_invoices(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+) -> Json<PendingInvoicesResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            return Json(PendingInvoicesResponse {
+                ok: false,
+                message: "Login diperlukan.".to_string(),
+                invoices: Vec::new(),
+            });
+        }
+        Err(message) => {
+            return Json(PendingInvoicesResponse {
+                ok: false,
+                message,
+                invoices: Vec::new(),
+            });
+        }
+    };
+
+    match state.app.db.pending_invoices_for_user(user_id).await {
+        Ok(invoices) => Json(PendingInvoicesResponse {
+            ok: true,
+            message: String::new(),
+            invoices: invoices
+                .into_iter()
+                .map(|inv| PendingInvoiceView {
+                    invoice_id: inv.id,
+                    package_id: inv.package_id,
+                    credits: inv.credits,
+                    amount_idr: inv.amount_idr,
+                    status: inv.status,
+                    expires_at_ms: inv.expires_at_ms,
+                    order_id: inv.order_id,
+                    qr_string: None,
+                })
+                .collect(),
+        }),
+        Err(error) => Json(PendingInvoicesResponse {
+            ok: false,
+            message: format!("Gagal membaca invoice: {error}"),
+            invoices: Vec::new(),
+        }),
+    }
+}
+
+async fn cancel_pending_invoice(
+    State(state): State<WebhookState>,
+    headers: HeaderMap,
+    Json(request): Json<CancelInvoiceRequest>,
+) -> Json<CancelInvoiceResponse> {
+    let user_id = match client_user(&state, &headers).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            return Json(CancelInvoiceResponse {
+                ok: false,
+                message: "Login diperlukan.".to_string(),
+            });
+        }
+        Err(message) => return Json(CancelInvoiceResponse { ok: false, message }),
+    };
+
+    let inv = match state.app.db.payment_invoice_by_id(request.invoice_id).await {
+        Ok(Some(inv)) => inv,
+        Ok(None) => {
+            return Json(CancelInvoiceResponse {
+                ok: false,
+                message: "Invoice tidak ditemukan.".to_string(),
+            });
+        }
+        Err(error) => {
+            return Json(CancelInvoiceResponse {
+                ok: false,
+                message: format!("Gagal membaca invoice: {error}"),
+            });
+        }
+    };
+    if inv.tg_user_id != user_id {
+        return Json(CancelInvoiceResponse {
+            ok: false,
+            message: "Invoice tidak ditemukan.".to_string(),
+        });
+    }
+    if inv.status != "pending" {
+        return Json(CancelInvoiceResponse {
+            ok: false,
+            message: "Invoice sudah tidak pending.".to_string(),
+        });
+    }
+
+    // best-effort cancel ke gateway jika order_id ada
+    if let Some(order_id) = inv.order_id.as_deref() {
+        if let Err(error) = state.app.mockara.cancel_transaction(order_id).await {
+            tracing::warn!(
+                "cancel mockara order {} gagal (lanjut expire lokal): {error}",
+                order_id
+            );
+        }
+    }
+
+    if let Err(error) = state.app.db.expire_payment_invoice(inv.id).await {
+        return Json(CancelInvoiceResponse {
+            ok: false,
+            message: format!("Gagal membatalkan invoice: {error}"),
+        });
+    }
+    Json(CancelInvoiceResponse {
+        ok: true,
+        message: "Invoice dibatalkan.".to_string(),
+    })
+}
 /// Buat invoice + charge Mockara Gateway untuk satu paket.
 ///
-/// Nominal unik per user: `price + (tg_user_id % 900) + 1`, jadi invoice
-/// tetap unik per user; korelasi transaksi dengan invoice kini lewat
-/// `order_id` (kita memilih `order_id` unik saat charge dibuat).
+/// Korelasi transaksi dengan invoice lewat `order_id` unik per invoice
+/// (`mw-<invoice_id>`).
 async fn create_mockara_invoice(
     State(state): State<WebhookState>,
     headers: HeaderMap,
@@ -791,7 +1055,7 @@ async fn create_mockara_invoice(
         qr_kind: "dynamic".to_string(),
         invoice_expires_at_ms: Some(invoice.expires_at_ms),
         message: format!(
-            "Invoice #{} untuk paket \"{}\". Nominal unik untuk Anda: Rp {}.",
+            "Invoice #{} untuk paket \"{}\". Nominal: Rp {}.",
             invoice.id, package.name, invoice.amount_idr
         ),
     })

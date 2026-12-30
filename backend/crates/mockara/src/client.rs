@@ -88,6 +88,16 @@ impl MockaraClient {
         Self::parse_transaction(response)
     }
 
+    /// Batalkan transaksi (best-effort; hasil tergantung status di provider).
+    pub async fn cancel_transaction(&self, order_id: &str) -> Result<Transaction> {
+        if !self.is_configured() {
+            return Err(Error::Unconfigured);
+        }
+        let url = format!("{}/v1/transactions/{}/cancel", self.base_url, order_id);
+        let response = self.send("POST", &url, Value::Null).await?;
+        Self::parse_transaction(response)
+    }
+
     async fn send(&self, method: &str, url: &str, body: Value) -> Result<Value> {
         let response = if method == "POST" {
             self.http

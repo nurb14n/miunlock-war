@@ -1,9 +1,8 @@
 //! Invoice pembayaran via Mockara Gateway (QRIS dinamis dari Midtrans
 //! Core API QRIS melalui proxy multi-project).
 //!
-//! Nominal invoice tetap unik per user (`price + (tg_user_id % 900) + 1`);
-//! korelasi transaksi dengan invoice kini lewat `order_id` (kita memilih
-//! `order_id` unik saat charge dibuat), bukan lewat nominal.
+//! Korelasi transaksi dengan invoice lewat `order_id` unik per invoice
+//! (`mw-<invoice_id>`), bukan lewat nominal.
 
 use super::{Db, StoreError, now_ms};
 
@@ -24,11 +23,10 @@ pub struct PaymentInvoice {
 }
 
 impl Db {
-    /// Buat invoice pending untuk user + paket. Nominal unik per user:
-    /// `price + (tg_user_id % 900) + 1`.
+    /// Buat invoice pending untuk user + paket.
     ///
     /// Hanya satu invoice pending per (user, paket); bila sudah ada,
-    /// return yang lama (idempoten).
+    /// return yang lama (idempoten). Nominal = harga paket saat ini.
     pub async fn create_payment_invoice(
         &self,
         tg_user_id: i64,
@@ -40,7 +38,7 @@ impl Db {
             .await?
             .ok_or(StoreError::InvalidAmount)?;
 
-        let amount = package.price_idr + ((tg_user_id % 900) + 1);
+        let amount = package.price_idr;
         let now = now_ms();
         let expires_at = now + ttl_ms.max(60_000);
 
@@ -321,18 +319,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_invoice_uses_unique_amount_per_user() {
+    async fn create_invoice_uses_package_price() {
         let db = test_db().await;
         let user = test_user(&db, 42).await;
         let pkg = package(&db).await;
 
-        // user: 10000 + (user_id % 900) + 1
-        let expected = 10_000 + (user % 900) + 1;
         let inv = db
             .create_payment_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
             .await
             .unwrap();
-        assert_eq!(inv.amount_idr, expected);
+        assert_eq!(inv.amount_idr, pkg.price_idr);
 
         // idempoten: tidak buat invoice baru
         let again = db
@@ -340,14 +336,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.id, inv.id);
-
-        // invoice lain (paket beda) punya nominal berbeda
-        let pkg2 = db.add_credit_package("5 credit", 5, 20_000).await.unwrap();
-        let inv2 = db
-            .create_payment_invoice(user, pkg2, 24 * 60 * 60 * 1000)
-            .await
-            .unwrap();
-        assert_ne!(inv2.amount_idr, inv.amount_idr);
     }
 
     #[tokio::test]
@@ -367,7 +355,7 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(second.id, first.id);
-        assert_eq!(second.amount_idr, 30_000 + (user % 900) + 1);
+        assert_eq!(second.amount_idr, 30_000);
         let stored_first = db.payment_invoice_by_id(first.id).await.unwrap().unwrap();
         assert_eq!(stored_first.status, "expired");
 
@@ -439,7 +427,7 @@ mod tests {
             .create_payment_invoice(user, pkg.id, 24 * 60 * 60 * 1000)
             .await
             .unwrap();
-        assert_eq!(third.amount_idr, 30_000 + (user % 900) + 1);
+        assert_eq!(third.amount_idr, 30_000);
         db.set_package_price(pkg.id, 100).await.unwrap();
         let fourth = db
             .create_payment_invoice(user, pkg.id, 24 * 60 * 60 * 1000)

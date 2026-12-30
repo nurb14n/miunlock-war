@@ -45,6 +45,15 @@ data class PendingInvoiceUi(
     val expiresAtMs: Long? = null,
 )
 
+data class PendingInvoiceServerUi(
+    val invoiceId: Long,
+    val packageId: Long,
+    val credits: Long,
+    val amountIdr: Long,
+    val expiresAtMs: Long?,
+    val orderId: String?,
+)
+
 data class LoginUiState(
     val username: String = "",
     val password: String = "",
@@ -59,6 +68,8 @@ data class LoginUiState(
     val packagesLoading: Boolean = false,
     val buyingPackageId: Long? = null,
     val pendingInvoice: PendingInvoiceUi? = null,
+    val pendingInvoices: List<PendingInvoiceServerUi> = emptyList(),
+    val pendingInvoicesLoading: Boolean = false,
     val watchingPayment: Boolean = false,
     val accounts: List<ClientAccount> = emptyList(),
     val dashboardLoaded: Boolean = false,
@@ -117,6 +128,7 @@ class LoginController(private val scope: CoroutineScope) {
         if (current.authToken.isBlank() || current.dashboardLoading) {
             return
         }
+        fetchPendingInvoices()
         state = current.copy(dashboardLoading = true, error = null)
         scope.launch {
             val response = authorizedCall(current.authToken, "/v1/me", null)
@@ -241,6 +253,59 @@ class LoginController(private val scope: CoroutineScope) {
         }
     }
 
+
+    fun fetchPendingInvoices() {
+        val token = state.authToken
+        if (token.isBlank()) return
+        state = state.copy(pendingInvoicesLoading = true)
+        scope.launch {
+            val response = authorizedCall(token, "/v1/invoices/pending", null)
+            val result = try { JSONObject(response) } catch (_: Exception) { null }
+            val ok = result?.optBoolean("ok") == true
+            val list = if (ok && result != null) {
+                val arr = result.optJSONArray("invoices")
+                val items = mutableListOf<PendingInvoiceServerUi>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        items.add(
+                            PendingInvoiceServerUi(
+                                invoiceId = item.optLong("invoice_id"),
+                                packageId = item.optLong("package_id"),
+                                credits = item.optLong("credits"),
+                                amountIdr = item.optLong("amount_idr"),
+                                expiresAtMs = item.optLong("expires_at_ms", 0L).takeIf { it > 0 },
+                                orderId = item.optString("order_id").takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    }
+                }
+                items
+            } else {
+                state.pendingInvoices
+            }
+            state = state.copy(pendingInvoicesLoading = false, pendingInvoices = list)
+        }
+    }
+
+    fun cancelPendingInvoice(invoiceId: Long) {
+        val token = state.authToken
+        if (token.isBlank()) return
+        scope.launch {
+            val body = JSONObject().put("invoice_id", invoiceId).toString()
+            val response = authorizedCall(token, "/v1/invoices/cancel", body)
+            val result = try { JSONObject(response) } catch (_: Exception) { null }
+            val ok = result?.optBoolean("ok") == true
+            val message = result?.optString("message").orEmpty()
+                .ifEmpty { if (ok) "Invoice dibatalkan." else "Gagal membatalkan invoice." }
+            if (ok) {
+                state = state.copy(status = message, error = null)
+                fetchPendingInvoices()
+            } else {
+                state = state.copy(error = message)
+            }
+        }
+    }
     /** Buat invoice + charge Mockara Gateway untuk satu paket lalu pantau pembayarannya. */
     fun buyPackage(pkg: CreditPackageUi) {
         val current = state
@@ -282,10 +347,11 @@ class LoginController(private val scope: CoroutineScope) {
                     buyingPackageId = null,
                     pendingInvoice = invoice,
                     status = result.optString("message").orEmpty()
-                        .ifEmpty { "Invoice dibuat. Bayar nominal uniknya ke QRIS." },
+                        .ifEmpty { "Invoice dibuat. Bayar nominalnya ke QRIS." },
                     error = null,
                 )
                 startPaymentWatch(invoice)
+                fetchPendingInvoices()
             } else {
                 val message = result?.optString("message").orEmpty()
                     .ifEmpty { response.ifEmpty { "Tidak ada respons server." } }

@@ -1411,6 +1411,8 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "hex",
+ "hmac",
  "micommunity",
  "migate",
  "miunlock-war-core",

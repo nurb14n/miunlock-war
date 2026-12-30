@@ -1189,6 +1189,32 @@ private fun BuyCreditCard(controller: LoginController) {
                     }
                 }
             }
+
+            if (state.pendingInvoices.isNotEmpty()) {
+                Text(
+                    "Invoice pending",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                state.pendingInvoices.forEach { inv ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Invoice #${inv.invoiceId} · ${formatRupiah(inv.amountIdr)}")
+                            Text(
+                                "${inv.credits} credit" + (inv.orderId?.let { " · $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { controller.cancelPendingInvoice(inv.invoiceId) }) {
+                            Text("Batal")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1213,7 +1239,7 @@ private fun BuyCreditCard(controller: LoginController) {
                         Text("Buat Invoice + QR")
                     }
                     Text(
-                        "QRIS dinamis dari Mockara Gateway \u2014 nominal unik sudah terisi.",
+                        "QRIS dinamis dari Mockara Gateway \u2014 nominal sudah terisi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
