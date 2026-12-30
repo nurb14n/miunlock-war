@@ -67,7 +67,7 @@ impl MockaraClient {
         let response = self
             .send(
                 "POST",
-                &format!("{}/v1/qrs/charges", self.base_url),
+                &format!("{}/v1/qris/charges", self.base_url),
                 json!(request),
             )
             .await?;
