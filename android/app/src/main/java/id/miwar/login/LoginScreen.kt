@@ -109,8 +109,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
@@ -1418,19 +1416,6 @@ private fun BuyCreditCard(controller: LoginController) {
         )
     }
 
-}
-
-private fun qrisAndroidBitmap(payload: String, size: Int = 800): Bitmap? = try {
-    val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, size, size)
-    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    for (x in 0 until size) {
-        for (y in 0 until size) {
-            bitmap.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
-        }
-    }
-    bitmap
-} catch (_: Exception) {
-    null
 }
 
 /** Simpan gambar QRIS ke Galeri (Pictures/Miunlock War) agar bisa dipindai dari ewallet lain. */
