@@ -36,6 +36,7 @@ data class CreditPackageUi(
 
 data class PendingInvoiceUi(
     val invoiceId: Long,
+    val packageId: Long,
     val packageName: String,
     val credits: Long,
     val amountIdr: Long,
@@ -48,6 +49,7 @@ data class PendingInvoiceUi(
 data class PendingInvoiceServerUi(
     val invoiceId: Long,
     val packageId: Long,
+    val packageName: String,
     val credits: Long,
     val amountIdr: Long,
     val expiresAtMs: Long?,
@@ -271,6 +273,7 @@ class LoginController(private val scope: CoroutineScope) {
                             PendingInvoiceServerUi(
                                 invoiceId = item.optLong("invoice_id"),
                                 packageId = item.optLong("package_id"),
+                                packageName = item.optString("package_name"),
                                 credits = item.optLong("credits"),
                                 amountIdr = item.optLong("amount_idr"),
                                 expiresAtMs = item.optLong("expires_at_ms", 0L).takeIf { it > 0 },
@@ -298,15 +301,39 @@ class LoginController(private val scope: CoroutineScope) {
             val message = result?.optString("message").orEmpty()
                 .ifEmpty { if (ok) "Invoice dibatalkan." else "Gagal membatalkan invoice." }
             if (ok) {
-                state = state.copy(status = message, error = null)
+                val closingCurrent = state.pendingInvoice?.invoiceId == invoiceId
+                if (closingCurrent) {
+                    paymentWatchGeneration++
+                    paymentWatchJob?.cancel()
+                }
+                state = state.copy(
+                    status = message,
+                    error = null,
+                    pendingInvoice = if (closingCurrent) null else state.pendingInvoice,
+                    watchingPayment = if (closingCurrent) false else state.watchingPayment,
+                )
                 fetchPendingInvoices()
             } else {
                 state = state.copy(error = message)
             }
         }
     }
+
+    /** Buka lagi QR invoice pending tanpa membuat charge baru. */
+    fun resumePendingInvoice(inv: PendingInvoiceServerUi) {
+        val pkg = CreditPackageUi(
+            id = inv.packageId,
+            name = inv.packageName.ifBlank {
+                state.packages.firstOrNull { it.id == inv.packageId }?.name ?: "Paket"
+            },
+            credits = inv.credits,
+            priceIdr = inv.amountIdr,
+        )
+        buyPackage(pkg, resuming = true)
+    }
+
     /** Buat invoice + charge Mockara Gateway untuk satu paket lalu pantau pembayarannya. */
-    fun buyPackage(pkg: CreditPackageUi) {
+    fun buyPackage(pkg: CreditPackageUi, resuming: Boolean = false) {
         val current = state
         if (current.authToken.isBlank() || current.buyingPackageId != null) return
         val creditsBefore = current.credits
@@ -314,7 +341,7 @@ class LoginController(private val scope: CoroutineScope) {
             buyingPackageId = pkg.id,
             pendingInvoice = null,
             error = null,
-            status = "Membuat invoice...",
+            status = if (resuming) "Melanjutkan pembayaran..." else "Membuat invoice...",
         )
         scope.launch {
             val body = JSONObject()
@@ -331,6 +358,7 @@ class LoginController(private val scope: CoroutineScope) {
             if (ok && amount > 0) {
                 val invoice = PendingInvoiceUi(
                     invoiceId = result.optLong("invoice_id"),
+                    packageId = pkg.id,
                     packageName = pkg.name,
                     credits = result.optLong("credits", pkg.credits)
                         .takeIf { it > 0 } ?: pkg.credits,
@@ -345,6 +373,8 @@ class LoginController(private val scope: CoroutineScope) {
                 state = state.copy(
                     buyingPackageId = null,
                     pendingInvoice = invoice,
+                    // Paket lain yang pending sudah dibatalkan server saat paket ini dibuat.
+                    pendingInvoices = state.pendingInvoices.filter { it.packageId == pkg.id },
                     status = result.optString("message").orEmpty()
                         .ifEmpty { "Invoice dibuat. Bayar nominalnya ke QRIS." },
                     error = null,

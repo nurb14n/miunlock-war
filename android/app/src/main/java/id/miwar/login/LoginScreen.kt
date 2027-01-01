@@ -1114,6 +1114,10 @@ private fun BuyCreditCard(controller: LoginController) {
     val haptic = LocalHapticFeedback.current
     var buyTarget by remember { mutableStateOf<CreditPackageUi?>(null) }
     var cancelTarget by remember { mutableStateOf<PendingInvoiceServerUi?>(null) }
+    val pendingPackageIds = buildSet {
+        state.pendingInvoices.forEach { add(it.packageId) }
+        state.pendingInvoice?.let { add(it.packageId) }
+    }
 
     AppCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1142,6 +1146,7 @@ private fun BuyCreditCard(controller: LoginController) {
                 }
                 else -> {
                     state.packages.forEach { pkg ->
+                        val hasPending = pkg.id in pendingPackageIds
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1178,10 +1183,14 @@ private fun BuyCreditCard(controller: LoginController) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     buyTarget = pkg
                                 },
-                                enabled = !busy && state.buyingPackageId == null,
+                                enabled = !busy && state.buyingPackageId == null && !hasPending,
                             ) {
                                 Text(
-                                    if (state.buyingPackageId == pkg.id) "Memproses..." else "Beli",
+                                    when {
+                                        state.buyingPackageId == pkg.id -> "Memproses..."
+                                        hasPending -> "Menunggu"
+                                        else -> "Beli"
+                                    },
                                 )
                             }
                         }
@@ -1196,21 +1205,40 @@ private fun BuyCreditCard(controller: LoginController) {
                     fontWeight = FontWeight.SemiBold,
                 )
                 state.pendingInvoices.forEach { inv ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${formatRupiah(inv.amountIdr)} · ${inv.credits} credit")
-                            Text(
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "${inv.packageName.ifBlank { "Paket" }} · ${inv.credits} credit",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "${formatRupiah(inv.amountIdr)} · " + (
                                 inv.expiresAtMs?.let { "Berlaku sampai ${formatExpiry(it)}" }
-                                    ?: "Menunggu konfirmasi pembayaran",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { cancelTarget = inv }) {
-                            Text("Batalkan")
+                                    ?: "Menunggu konfirmasi pembayaran"
+                                ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    controller.resumePendingInvoice(inv)
+                                },
+                                enabled = !busy && state.buyingPackageId == null,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Lanjutkan pembayaran")
+                            }
+                            TextButton(
+                                onClick = { cancelTarget = inv },
+                                enabled = !busy,
+                            ) {
+                                Text("Batalkan")
+                            }
                         }
                     }
                 }
@@ -1261,6 +1289,13 @@ private fun BuyCreditCard(controller: LoginController) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (pendingPackageIds.any { it != pkg.id }) {
+                        Text(
+                            "Pembayaran pending untuk paket lain akan dibatalkan otomatis.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             },
             confirmButton = {

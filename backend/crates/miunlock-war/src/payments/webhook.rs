@@ -661,6 +661,7 @@ async fn list_client_packages(
 struct PendingInvoiceView {
     invoice_id: i64,
     package_id: i64,
+    package_name: String,
     credits: i64,
     amount_idr: i64,
     status: String,
@@ -824,29 +825,63 @@ async fn list_pending_invoices(
     };
 
     match state.app.db.pending_invoices_for_user(user_id).await {
-        Ok(invoices) => Json(PendingInvoicesResponse {
-            ok: true,
-            message: String::new(),
-            invoices: invoices
-                .into_iter()
-                .map(|inv| PendingInvoiceView {
+        Ok(invoices) => {
+            let mut views = Vec::with_capacity(invoices.len());
+            for inv in invoices {
+                let package_name = state
+                    .app
+                    .db
+                    .package_by_id(inv.package_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|package| package.name)
+                    .unwrap_or_else(|| format!("Paket #{}", inv.package_id));
+                views.push(PendingInvoiceView {
                     invoice_id: inv.id,
                     package_id: inv.package_id,
+                    package_name,
                     credits: inv.credits,
                     amount_idr: inv.amount_idr,
                     status: inv.status,
                     expires_at_ms: inv.expires_at_ms,
                     order_id: inv.order_id,
                     qr_string: None,
-                })
-                .collect(),
-        }),
+                });
+            }
+            Json(PendingInvoicesResponse {
+                ok: true,
+                message: String::new(),
+                invoices: views,
+            })
+        }
         Err(error) => Json(PendingInvoicesResponse {
             ok: false,
             message: format!("Gagal membaca invoice: {error}"),
             invoices: Vec::new(),
         }),
     }
+}
+
+/// Batalkan invoice: best-effort cancel di gateway lalu expire lokal.
+async fn cancel_invoice_record(
+    state: &WebhookState,
+    inv: &crate::store::payment::PaymentInvoice,
+) -> Result<(), String> {
+    if let Some(order_id) = inv.order_id.as_deref() {
+        if let Err(error) = state.app.mockara.cancel_transaction(order_id).await {
+            tracing::warn!(
+                "cancel mockara order {} gagal (lanjut expire lokal): {error}",
+                order_id
+            );
+        }
+    }
+    state
+        .app
+        .db
+        .expire_payment_invoice(inv.id)
+        .await
+        .map_err(|error| format!("Gagal membatalkan invoice: {error}"))
 }
 
 async fn cancel_pending_invoice(
@@ -893,21 +928,8 @@ async fn cancel_pending_invoice(
         });
     }
 
-    // best-effort cancel ke gateway jika order_id ada
-    if let Some(order_id) = inv.order_id.as_deref() {
-        if let Err(error) = state.app.mockara.cancel_transaction(order_id).await {
-            tracing::warn!(
-                "cancel mockara order {} gagal (lanjut expire lokal): {error}",
-                order_id
-            );
-        }
-    }
-
-    if let Err(error) = state.app.db.expire_payment_invoice(inv.id).await {
-        return Json(CancelInvoiceResponse {
-            ok: false,
-            message: format!("Gagal membatalkan invoice: {error}"),
-        });
+    if let Err(message) = cancel_invoice_record(&state, &inv).await {
+        return Json(CancelInvoiceResponse { ok: false, message });
     }
     Json(CancelInvoiceResponse {
         ok: true,
@@ -981,6 +1003,32 @@ async fn create_mockara_invoice(
             invoice_expires_at_ms: None,
             message: "Paket tidak aktif.".to_string(),
         });
+    }
+
+    // Satu user hanya punya satu pembayaran pending: saat membeli paket lain,
+    // invoice pending paket lama dibatalkan otomatis (gateway + lokal).
+    match state.app.db.pending_invoices_for_user(user_id).await {
+        Ok(pending) => {
+            for old in pending
+                .into_iter()
+                .filter(|inv| inv.package_id != package.id || inv.amount_idr != package.price_idr)
+            {
+                if let Err(message) = cancel_invoice_record(&state, &old).await {
+                    tracing::warn!(
+                        "gagal membatalkan invoice pending {} sebelum beli paket {}: {message}",
+                        old.id,
+                        package.id
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                "gagal membaca invoice pending user {} sebelum beli paket {}: {error}",
+                user_id,
+                package.id
+            );
+        }
     }
 
     // Invoice berumur 24 jam; charge QRIS (Midtrans Core API QRIS via
@@ -1227,6 +1275,87 @@ mod tests {
             " {}",
             response.message
         );
+    }
+
+    #[tokio::test]
+    async fn buying_another_package_cancels_other_pending_invoices() {
+        let (db, user_id, token, state, _temp) = client_fixture("utama").await;
+        let first = db.add_credit_package("1-Credit", 1, 30_000).await.unwrap();
+        let second = db.add_credit_package("5-Credit", 5, 50_000).await.unwrap();
+        let pending_first = db
+            .create_payment_invoice(user_id, first, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+        db.set_payment_invoice_order(pending_first.id, "mw-test-first", "tx-test")
+            .await
+            .unwrap();
+
+        // Klien tes belum punya API key gateway, tetapi pembatalan lokal tetap
+        // harus terjadi sebelum pembuatan invoice paket baru.
+        let Json(response) = create_mockara_invoice(
+            State(state.clone()),
+            auth_headers(&token),
+            Json(CreateMockaraRequest { package_id: second }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert!(
+            db.payment_invoice_by_id(pending_first.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+                == "expired"
+        );
+        let pending = db.pending_invoices_for_user(user_id).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].package_id, second);
+    }
+
+    #[tokio::test]
+    async fn buying_same_package_keeps_existing_pending_invoice() {
+        let (db, user_id, token, state, _temp) = client_fixture("utama").await;
+        let package = db.add_credit_package("1-Credit", 1, 30_000).await.unwrap();
+        let pending = db
+            .create_payment_invoice(user_id, package, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+
+        let Json(response) = create_mockara_invoice(
+            State(state.clone()),
+            auth_headers(&token),
+            Json(CreateMockaraRequest {
+                package_id: package,
+            }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert!(
+            db.payment_invoice_by_id(pending.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+                == "pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_invoices_include_package_name() {
+        let (db, user_id, token, state, _temp) = client_fixture("utama").await;
+        let package = db
+            .add_credit_package("Paket Hemat", 5, 50_000)
+            .await
+            .unwrap();
+        db.create_payment_invoice(user_id, package, 24 * 60 * 60 * 1000)
+            .await
+            .unwrap();
+
+        let Json(response) =
+            list_pending_invoices(State(state.clone()), auth_headers(&token)).await;
+        assert!(response.ok);
+        assert_eq!(response.invoices.len(), 1);
+        assert_eq!(response.invoices[0].package_name, "Paket Hemat");
     }
 
     #[tokio::test]
